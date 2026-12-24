@@ -13,7 +13,7 @@ pipeline {
     }
 
     environment {
-        APP_NAME       = 'document-history-keeper'
+        APP_NAME       = 'online-geomap-back'
         CONTAINER_NAME = "${APP_NAME}"
         IMAGE_NAME     = "quarkus/${APP_NAME}"
         IMAGE_TAG      = "${BUILD_NUMBER}"
