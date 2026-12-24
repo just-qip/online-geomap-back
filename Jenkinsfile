@@ -18,7 +18,7 @@ pipeline {
         IMAGE_NAME     = "quarkus/${APP_NAME}"
         IMAGE_TAG      = "${BUILD_NUMBER}"
         CONTAINER_PORT = '8080'              // порт внутри контейнера (Quarkus)
-        HOST_PORT      = '8082'              // публикуется на 127.0.0.1
+        HOST_PORT      = '8084'              // публикуется на 127.0.0.1
         DOCKER_NETWORK = 'wowdb'    // ⚠ заменить на сеть, где живёт postgres
     }
 
