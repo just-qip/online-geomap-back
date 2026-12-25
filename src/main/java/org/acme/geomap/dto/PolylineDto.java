@@ -1,6 +1,8 @@
 package org.acme.geomap.dto;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import org.acme.geomap.entity.Polyline;
@@ -18,6 +20,25 @@ public record PolylineDto(
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt
 ) {
+
+    /**
+     * Защитная копия списка вершин при создании DTO.
+     * Устраняет EI_EXPOSE_REP2.
+     */
+    public PolylineDto {
+        vertices = vertices == null
+                ? List.of()
+                : List.copyOf(new ArrayList<>(vertices));
+    }
+
+    /**
+     * Возвращаем неизменяемое представление.
+     * Устраняет EI_EXPOSE_REP.
+     */
+    @Override
+    public List<Vertex> vertices() {
+        return Collections.unmodifiableList(vertices);
+    }
 
     /** Маппинг сущности в DTO. */
     public static PolylineDto from(Polyline p) {
