@@ -2,9 +2,9 @@ package org.acme.geomap.service;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -30,13 +30,15 @@ import com.nanodxf.ParseResult;
 import com.nanodxf.entity.CADEntity;
 
 import io.smallrye.mutiny.Uni;
-import io.smallrye.mutiny.infrastructure.Infrastructure;
+import io.vertx.core.Vertx;
 
 /**
  * Сервис импорта DXF-файлов.
  *
- * <p>Парсинг выполняется в worker-потоке. Поддерживаются
- * {@code POINT}, {@code LINE}, {@code LWPOLYLINE}.
+ * <p>Парсинг (тяжёлая CPU/IO-операция) выполняется на worker-пуле Vert.x
+ * через {@link Vertx#executeBlocking(Callable)} — по завершении результат
+ * возвращается на EventLoop. Это критично для Hibernate Reactive, который
+ * требует EventLoop-поток для {@code Panache.withSession/withTransaction}.
  */
 @ApplicationScoped
 public class DxfImportService {
@@ -51,6 +53,10 @@ public class DxfImportService {
     @Inject
     PolylineCacheLayer polylineCache;
 
+    /** Vert.x — для выполнения блокирующего парсинга на worker-пуле. */
+    @Inject
+    Vertx vertx;
+
     /**
      * Импортирует DXF-файл.
      *
@@ -59,9 +65,25 @@ public class DxfImportService {
      * @return результат импорта (количество точек/линий и предупреждения)
      */
     public Uni<DxfImportResultDto> importDxf(FileUpload file, boolean invertY) {
-        return Uni.createFrom().item(() -> parse(file.filePath(), invertY))
-                .emitOn(Infrastructure.getDefaultWorkerPool())
+        // Парсим на worker-пуле Vert.x; результат приходит обратно на EventLoop,
+        // откуда уже безопасно вызывать Hibernate Reactive (save).
+        return executeBlocking(() -> parse(file.filePath(), invertY))
                 .flatMap(this::save);
+    }
+
+    /**
+     * Запускает блокирующую задачу на worker-пуле Vert.x и возвращает
+     * результат обратно на EventLoop, на котором был вызван метод.
+     */
+    private <T> Uni<T> executeBlocking(Callable<T> task) {
+        return Uni.createFrom().emitter(em -> vertx.executeBlocking(task)
+                .onComplete(ar -> {
+                    if (ar.succeeded()) {
+                        em.complete(ar.result());
+                    } else {
+                        em.fail(ar.cause());
+                    }
+                }));
     }
 
     private Uni<DxfImportResultDto> save(ParseOutcome outcome) {
@@ -286,21 +308,6 @@ public class DxfImportService {
             points = List.copyOf(points);
             polylines = List.copyOf(polylines);
             warnings = List.copyOf(warnings);
-        }
-
-        @Override
-        public List<PointRequest> points() {
-            return Collections.unmodifiableList(points);
-        }
-
-        @Override
-        public List<PolylineRequest> polylines() {
-            return Collections.unmodifiableList(polylines);
-        }
-
-        @Override
-        public List<String> warnings() {
-            return Collections.unmodifiableList(warnings);
         }
     }
 }
