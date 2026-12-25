@@ -59,11 +59,18 @@ public class PolylineCacheLayer {
      * Пакетное создание линий (для импорта DXF).
      * Выполняется в одной транзакции; кэш списка линий сбрасывается один раз.
      *
+     * <p>На пустом списке возвращает пустой список, не вызывая
+     * {@code persist(Iterable)} — иначе Panache падает с
+     * {@code IllegalArgumentException: The Uni set is empty}.
+     *
      * @param requests список запросов
-     * @return созданные сущности
+     * @return созданные сущности (пустой список, если {@code requests} пуст)
      */
     @CacheInvalidateAll(cacheName = "polylines")
     public Uni<List<Polyline>> createBatch(List<PolylineRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return Uni.createFrom().item(List.of());
+        }
         return Panache.withTransaction(() -> {
             List<Polyline> entities = requests.stream()
                     .map(req -> {

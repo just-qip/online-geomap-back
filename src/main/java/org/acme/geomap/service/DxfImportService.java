@@ -92,8 +92,13 @@ public class DxfImportService {
                     0, 0, outcome.warnings()));
         }
 
-        Uni<List<Point>> pointsUni = pointCache.createBatch(outcome.points());
-        Uni<List<Polyline>> polylinesUni = polylineCache.createBatch(outcome.polylines());
+        Uni<List<Point>> pointsUni = outcome.points().isEmpty()
+                ? Uni.createFrom().item(List.of())
+                : pointCache.createBatch(outcome.points());
+
+        Uni<List<Polyline>> polylinesUni = outcome.polylines().isEmpty()
+                ? Uni.createFrom().item(List.of())
+                : polylineCache.createBatch(outcome.polylines());
 
         return pointsUni.flatMap(points -> polylinesUni
                 .map(polylines -> new DxfImportResultDto(

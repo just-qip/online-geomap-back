@@ -68,11 +68,18 @@ public class PointCacheLayer {
      * Пакетное создание точек (для импорта DXF).
      * Выполняется в одной транзакции; кэш списка тайлов сбрасывается один раз.
      *
+     * <p>На пустом списке возвращает пустой список, не вызывая
+     * {@code persist(Iterable)} — иначе Panache падает с
+     * {@code IllegalArgumentException: The Uni set is empty}.
+     *
      * @param requests список запросов
-     * @return созданные сущности
+     * @return созданные сущности (пустой список, если {@code requests} пуст)
      */
     @CacheInvalidateAll(cacheName = "points-tile")
     public Uni<List<Point>> createBatch(List<PointRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return Uni.createFrom().item(List.of());
+        }
         return Panache.withTransaction(() -> {
             List<Point> entities = requests.stream()
                     .map(req -> {
