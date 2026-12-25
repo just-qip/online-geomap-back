@@ -13,15 +13,11 @@ import jakarta.persistence.Table;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
-
 /**
  * Точка геодезической карты.
  *
  * <p>Координаты хранятся в геодезической системе (ось Y растёт вверх).
  * Переворот оси Y выполняется только на фронтенде при рендере.
- *
- * <p>Валидация входных данных вынесена в {@code PointRequest} (DTO),
- * сущность остаётся «чистой» — только маппинг на таблицу {@code geomap.point}.
  */
 @Entity
 @Table(name = "point", schema = "geomap")
@@ -32,7 +28,7 @@ public class Point extends PanacheEntityBase {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     public Long id;
 
-    /** Номер точки (например, "1", "2", "A-105"). Обязателен, уникальность не гарантируется. */
+    /** Номер точки (например, "1", "A-105"). */
     @Column(name = "point_number", length = 64, nullable = false)
     public String number;
 
@@ -52,26 +48,24 @@ public class Point extends PanacheEntityBase {
     @Column(nullable = false)
     public Double y;
 
-    /**
-     * Номер тайла по X. Вычисляется БД (generated column), размер тайла — 1000 единиц.
-     * Поле только для чтения.
-     */
+    /** Геодезическая Z (высота). */
+    @Column(nullable = false)
+    public Double z;
+
+    /** Номер тайла по X (вычисляется БД). */
     @Column(name = "tile_x", insertable = false, updatable = false)
     public Integer tileX;
 
-    /**
-     * Номер тайла по Y. Вычисляется БД (generated column), размер тайла — 1000 единиц.
-     * Поле только для чтения.
-     */
+    /** Номер тайла по Y (вычисляется БД). */
     @Column(name = "tile_y", insertable = false, updatable = false)
     public Integer tileY;
 
-    /** Момент создания записи. Проставляется Hibernate при flush транзакции. */
+    /** Момент создания записи. */
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     public OffsetDateTime createdAt;
 
-    /** Момент последнего изменения. Проставляется Hibernate при flush транзакции. */
+    /** Момент последнего изменения. */
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     public OffsetDateTime updatedAt;

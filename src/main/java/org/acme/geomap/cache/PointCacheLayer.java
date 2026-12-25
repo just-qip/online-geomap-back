@@ -158,5 +158,6 @@ public class PointCacheLayer {
         p.description = req.description();
         p.x = req.x();
         p.y = req.y();
+        p.z = req.z();
     }
 }

@@ -6,14 +6,6 @@ import jakarta.validation.constraints.Size;
 
 /**
  * DTO входящего запроса на создание/обновление точки.
- *
- * <p>Валидация выполняется Hibernate Validator при {@code @Valid} в ресурсе.
- *
- * @param number      номер точки
- * @param name        название
- * @param description описание
- * @param x           геодезическая X (восток)
- * @param y           геодезическая Y (север, растёт вверх)
  */
 public record PointRequest(
         @NotBlank
@@ -30,6 +22,9 @@ public record PointRequest(
         Double x,
 
         @NotNull
-        Double y
+        Double y,
+
+        @NotNull
+        Double z
 ) {
 }
