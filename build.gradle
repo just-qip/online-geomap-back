@@ -45,6 +45,8 @@ dependencies {
 
     // --- Прочее ---
     implementation 'org.apache.pdfbox:pdfbox:3.0.8'
+    // --- DXF parser (GIS / surveying) ---
+    implementation 'io.github.z-double:nano-dxf:1.9.0'
 
     // --- Lombok ---
     compileOnly 'org.projectlombok:lombok:1.18.48'

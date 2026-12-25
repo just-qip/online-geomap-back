@@ -20,7 +20,7 @@ import io.quarkus.panache.common.Sort;
 import io.smallrye.mutiny.Uni;
 
 /**
- * Кэш-слой для {@link Polyline}. Аналогичен {@code PointCacheLayer}.
+ * Кэш-слой для {@link Polyline}.
  */
 @ApplicationScoped
 public class PolylineCacheLayer {
@@ -52,6 +52,27 @@ public class PolylineCacheLayer {
             Polyline p = new Polyline();
             apply(p, req);
             return repository.persist(p).replaceWith(p);
+        });
+    }
+
+    /**
+     * Пакетное создание линий (для импорта DXF).
+     * Выполняется в одной транзакции; кэш списка линий сбрасывается один раз.
+     *
+     * @param requests список запросов
+     * @return созданные сущности
+     */
+    @CacheInvalidateAll(cacheName = "polylines")
+    public Uni<List<Polyline>> createBatch(List<PolylineRequest> requests) {
+        return Panache.withTransaction(() -> {
+            List<Polyline> entities = requests.stream()
+                    .map(req -> {
+                        Polyline p = new Polyline();
+                        apply(p, req);
+                        return p;
+                    })
+                    .toList();
+            return repository.persist(entities).replaceWith(entities);
         });
     }
 
@@ -93,12 +114,7 @@ public class PolylineCacheLayer {
 
     /**
      * Для замкнутого контура убирает последнюю вершину, если она
-     * совпадает с первой — иначе в DXF получится вырожденная сторона.
-     * Для открытых линий возвращает список как есть.
-     *
-     * @param vertices список вершин
-     * @param closed   признак замкнутости
-     * @return нормализованный список
+     * совпадает с первой.
      */
     private List<Vertex> normalizeVertices(List<Vertex> vertices, boolean closed) {
         if (!closed || vertices.size() < 2) {
@@ -112,7 +128,6 @@ public class PolylineCacheLayer {
         return vertices;
     }
 
-    /** Сравнение двух вершин с допуском {@link #EPS}. */
     private boolean sameVertex(Vertex a, Vertex b) {
         return Math.abs(a.x() - b.x()) < EPS
                 && Math.abs(a.y() - b.y()) < EPS

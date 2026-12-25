@@ -1,5 +1,7 @@
 package org.acme.geomap.dto;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -14,4 +16,23 @@ public record DxfImportResultDto(
         int polylines,
         List<String> warnings
 ) {
+
+    /**
+     * Защитная копия списка предупреждений.
+     * Устраняет предупреждение SpotBugs EI_EXPOSE_REP2.
+     */
+    public DxfImportResultDto {
+        warnings = warnings == null
+                ? List.of()
+                : List.copyOf(new ArrayList<>(warnings));
+    }
+
+    /**
+     * Возвращаем неизменяемое представление.
+     * Устраняет предупреждение SpotBugs EI_EXPOSE_REP.
+     */
+    @Override
+    public List<String> warnings() {
+        return Collections.unmodifiableList(warnings);
+    }
 }

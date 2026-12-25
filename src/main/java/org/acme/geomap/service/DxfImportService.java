@@ -1,0 +1,306 @@
+package org.acme.geomap.service;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import org.acme.geomap.cache.PointCacheLayer;
+import org.acme.geomap.cache.PolylineCacheLayer;
+import org.acme.geomap.dto.DxfImportResultDto;
+import org.acme.geomap.dto.PointRequest;
+import org.acme.geomap.dto.PolylineRequest;
+import org.acme.geomap.entity.LineStyle;
+import org.acme.geomap.entity.Point;
+import org.acme.geomap.entity.Polyline;
+import org.acme.geomap.entity.Vertex;
+import org.jboss.logging.Logger;
+import org.jboss.resteasy.reactive.multipart.FileUpload;
+import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.LinearRing;
+import org.locationtech.jts.geom.Polygon;
+
+import com.nanodxf.CADParser;
+import com.nanodxf.ParseResult;
+import com.nanodxf.entity.CADEntity;
+
+import io.smallrye.mutiny.Uni;
+import io.smallrye.mutiny.infrastructure.Infrastructure;
+
+/**
+ * Сервис импорта DXF-файлов.
+ *
+ * <p>Парсинг выполняется в worker-потоке. Поддерживаются
+ * {@code POINT}, {@code LINE}, {@code LWPOLYLINE}.
+ */
+@ApplicationScoped
+public class DxfImportService {
+
+    private static final Logger LOG = Logger.getLogger(DxfImportService.class);
+
+    /** Кэш-слой точек. */
+    @Inject
+    PointCacheLayer pointCache;
+
+    /** Кэш-слой линий. */
+    @Inject
+    PolylineCacheLayer polylineCache;
+
+    /**
+     * Импортирует DXF-файл.
+     *
+     * @param file    загруженный файл
+     * @param invertY инвертировать ли ось Y (y → -y)
+     * @return результат импорта (количество точек/линий и предупреждения)
+     */
+    public Uni<DxfImportResultDto> importDxf(FileUpload file, boolean invertY) {
+        return Uni.createFrom().item(() -> parse(file.filePath(), invertY))
+                .emitOn(Infrastructure.getDefaultWorkerPool())
+                .flatMap(this::save);
+    }
+
+    private Uni<DxfImportResultDto> save(ParseOutcome outcome) {
+        if (outcome.points().isEmpty() && outcome.polylines().isEmpty()) {
+            return Uni.createFrom().item(new DxfImportResultDto(
+                    0, 0, outcome.warnings()));
+        }
+
+        Uni<List<Point>> pointsUni = pointCache.createBatch(outcome.points());
+        Uni<List<Polyline>> polylinesUni = polylineCache.createBatch(outcome.polylines());
+
+        return pointsUni.flatMap(points -> polylinesUni
+                .map(polylines -> new DxfImportResultDto(
+                        points.size(),
+                        polylines.size(),
+                        outcome.warnings())));
+    }
+
+    private ParseOutcome parse(Path path, boolean invertY) {
+        List<String> warnings = new ArrayList<>();
+        if (invertY) {
+            warnings.add("Применена инверсия оси Y (y → -y)");
+        }
+
+        List<PointRequest> pointRequests = new ArrayList<>();
+        List<PolylineRequest> polylineRequests = new ArrayList<>();
+
+        try {
+            ParseResult result = new CADParser().parse(path);
+            for (CADEntity entity : result.getEntities()) {
+                String type = entity.getType();
+                if ("POINT".equals(type)) {
+                    convertPoint(entity, pointRequests, warnings, invertY);
+                } else if ("LINE".equals(type)) {
+                    convertLine(entity, polylineRequests, warnings, invertY);
+                } else if ("LWPOLYLINE".equals(type)) {
+                    convertLwPolyline(entity, polylineRequests, warnings, invertY);
+                }
+                // Остальные типы (ARC, CIRCLE, TEXT и т.д.) пока игнорируем.
+            }
+        } catch (Exception e) {
+            LOG.error("Ошибка парсинга DXF", e);
+            warnings.add("Ошибка парсинга DXF: " + e.getMessage());
+        }
+
+        return new ParseOutcome(pointRequests, polylineRequests, warnings);
+    }
+
+    // ---------- POINT ----------
+
+    private void convertPoint(CADEntity entity,
+                              List<PointRequest> out,
+                              List<String> warnings,
+                              boolean invertY) {
+        Geometry geom = entity.geometry();
+        if (geom == null || geom.isEmpty()) {
+            warnings.add("POINT без геометрии, пропущен");
+            return;
+        }
+        Coordinate coord = geom.getCoordinate();
+        double x = coord.x;
+        double y = applyY(coord.y, invertY);
+        double z = coord.z;
+
+        Object elevation = entity.getProperties().get("elevation");
+        if (elevation instanceof Number n) {
+            z = n.doubleValue();
+        }
+
+        String number = entity.getHandle() != null
+                ? entity.getHandle()
+                : UUID.randomUUID().toString();
+
+        out.add(new PointRequest(
+                number,
+                entity.getLayer() != null ? entity.getLayer() : "",
+                "",
+                x,
+                y,
+                z
+        ));
+    }
+
+    // ---------- LINE ----------
+
+    private void convertLine(CADEntity entity,
+                             List<PolylineRequest> out,
+                             List<String> warnings,
+                             boolean invertY) {
+        Geometry geom = entity.geometry();
+        if (geom == null || geom.getNumPoints() < 2) {
+            warnings.add("LINE с менее чем 2 вершинами, пропущена");
+            return;
+        }
+        List<Vertex> vertices = toVertices(geom.getCoordinates(), invertY);
+        LineStyle style = buildStyle(entity);
+        out.add(new PolylineRequest(
+                "LINE-" + safeName(entity),
+                entity.getLayer() != null ? entity.getLayer() : "",
+                false,
+                vertices,
+                style
+        ));
+    }
+
+    // ---------- LWPOLYLINE ----------
+
+    private void convertLwPolyline(CADEntity entity,
+                                   List<PolylineRequest> out,
+                                   List<String> warnings,
+                                   boolean invertY) {
+        Geometry geom = entity.geometry();
+        if (geom == null || geom.isEmpty()) {
+            warnings.add("LWPOLYLINE без геометрии, пропущена");
+            return;
+        }
+
+        if (geom instanceof Polygon polygon) {
+            if (polygon.getNumInteriorRing() > 0) {
+                warnings.add("LWPOLYLINE с отверстиями: импортируется только внешний контур");
+            }
+            List<Vertex> vertices = toVertices(
+                    polygon.getExteriorRing().getCoordinates(), invertY);
+            LineStyle style = buildStyle(entity);
+            out.add(new PolylineRequest(
+                    "LWPOLYLINE-" + safeName(entity),
+                    entity.getLayer() != null ? entity.getLayer() : "",
+                    true,
+                    vertices,
+                    style
+            ));
+        } else if (geom instanceof LinearRing ring) {
+            List<Vertex> vertices = toVertices(ring.getCoordinates(), invertY);
+            LineStyle style = buildStyle(entity);
+            out.add(new PolylineRequest(
+                    "LWPOLYLINE-" + safeName(entity),
+                    entity.getLayer() != null ? entity.getLayer() : "",
+                    true,
+                    vertices,
+                    style
+            ));
+        } else {
+            List<Vertex> vertices = toVertices(geom.getCoordinates(), invertY);
+            LineStyle style = buildStyle(entity);
+            out.add(new PolylineRequest(
+                    "LWPOLYLINE-" + safeName(entity),
+                    entity.getLayer() != null ? entity.getLayer() : "",
+                    false,
+                    vertices,
+                    style
+            ));
+        }
+    }
+
+    // ---------- Стиль ----------
+
+    private LineStyle buildStyle(CADEntity entity) {
+        String trueColor = null;
+        Object rgb = entity.getProperties().get("colorRgb");
+        if (rgb instanceof int[] arr && arr.length >= 3) {
+            trueColor = String.format("#%02X%02X%02X", arr[0], arr[1], arr[2]);
+        }
+
+        Integer aciColor = null;
+        Object aci = entity.getProperties().get("colorAci");
+        if (aci instanceof Number n) {
+            aciColor = n.intValue();
+        }
+
+        Integer lineweight = null;
+        Object lw = entity.getProperties().get("lineWeight");
+        if (lw instanceof Number n) {
+            lineweight = n.intValue();
+        }
+
+        String linetype = null;
+        Object lt = entity.getProperties().get("lineType");
+        if (lt instanceof String s && !s.isBlank()) {
+            linetype = s;
+        }
+
+        Double scale = null;
+        Object sc = entity.getProperties().get("linetypeScale");
+        if (sc instanceof Number n) {
+            scale = n.doubleValue();
+        }
+
+        return new LineStyle(linetype, aciColor, trueColor, lineweight, scale);
+    }
+
+    // ---------- helpers ----------
+
+    /**
+     * Применяет инверсию к координате Y при необходимости.
+     */
+    private double applyY(double y, boolean invertY) {
+        return invertY ? -y : y;
+    }
+
+    private List<Vertex> toVertices(Coordinate[] coords, boolean invertY) {
+        List<Vertex> vertices = new ArrayList<>(coords.length);
+        for (Coordinate c : coords) {
+            vertices.add(new Vertex(c.x, applyY(c.y, invertY), c.z));
+        }
+        return vertices;
+    }
+
+    private String safeName(CADEntity entity) {
+        if (entity.getHandle() != null) {
+            return entity.getHandle();
+        }
+        return UUID.randomUUID().toString();
+    }
+
+    /** Результат парсинга до сохранения в БД. */
+    private record ParseOutcome(
+            List<PointRequest> points,
+            List<PolylineRequest> polylines,
+            List<String> warnings
+    ) {
+        ParseOutcome {
+            points = List.copyOf(points);
+            polylines = List.copyOf(polylines);
+            warnings = List.copyOf(warnings);
+        }
+
+        @Override
+        public List<PointRequest> points() {
+            return Collections.unmodifiableList(points);
+        }
+
+        @Override
+        public List<PolylineRequest> polylines() {
+            return Collections.unmodifiableList(polylines);
+        }
+
+        @Override
+        public List<String> warnings() {
+            return Collections.unmodifiableList(warnings);
+        }
+    }
+}

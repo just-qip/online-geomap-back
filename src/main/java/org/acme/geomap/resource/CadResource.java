@@ -1,50 +1,48 @@
 package org.acme.geomap.resource;
 
-import java.util.List;
-
+import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 
 import org.acme.geomap.dto.DxfImportResultDto;
+import org.acme.geomap.service.DxfImportService;
 import org.jboss.resteasy.reactive.RestForm;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
 import io.smallrye.mutiny.Uni;
 
 /**
- * CAD-операции: импорт/экспорт DXF.
- *
- * <p>Сейчас — заглушка: файл принимается, возвращается ответ
- * с предупреждением «не реализовано». Реальный парсинг DXF
- * (POINT, LINE, LWPOLYLINE, LTYPE, LAYER, BYLAYER-наследование)
- * — следующий шаг.
+ * CAD-операции: импорт DXF.
  */
 @Path("/api/cad")
 @Produces(MediaType.APPLICATION_JSON)
 public class CadResource {
 
+    /** Сервис импорта DXF. */
+    @Inject
+    DxfImportService importService;
+
     /**
-     * Принять DXF-файл и вернуть статистику импорта.
+     * Принять DXF-файл и импортировать точки/линии.
      *
-     * @param file загруженный файл
-     * @return счётчики и предупреждения
+     * @param file    загруженный файл
+     * @param invertY если {@code true} — инвертировать ось Y (y → -y) при импорте.
+     *                Нужно, когда файл в математической/экранной системе координат
+     *                (Y растёт вниз), а база хранит геодезические координаты
+     *                (Y растёт вверх). По умолчанию {@code false}.
+     * @return результат импорта
      */
     @POST
     @Path("/import")
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     @Produces(MediaType.APPLICATION_JSON)
-    public Uni<DxfImportResultDto> importDxf(@RestForm FileUpload file) {
-        // TODO: реальный парсинг DXF (dxf4j / собственная реализация)
-        String info = String.format(
-                "DXF-парсинг пока не реализован. Принят файл: %s (%d байт)",
-                file.fileName(), file.size());
-        return Uni.createFrom().item(new DxfImportResultDto(
-                0,
-                0,
-                List.of(info)
-        ));
+    public Uni<DxfImportResultDto> importDxf(
+            @RestForm FileUpload file,
+            @RestForm @DefaultValue("false") boolean invertY) {
+        return importService.importDxf(file, invertY);
     }
 }
