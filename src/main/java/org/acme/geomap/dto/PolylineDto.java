@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import org.acme.geomap.entity.LineStyle;
 import org.acme.geomap.entity.Polyline;
 import org.acme.geomap.entity.Vertex;
 
@@ -17,24 +18,19 @@ public record PolylineDto(
         String description,
         Boolean closed,
         List<Vertex> vertices,
+        LineStyle style,
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt
 ) {
 
-    /**
-     * Защитная копия списка вершин при создании DTO.
-     * Устраняет EI_EXPOSE_REP2.
-     */
+    /** Защитная копия списка вершин (устраняет EI_EXPOSE_REP2). */
     public PolylineDto {
         vertices = vertices == null
                 ? List.of()
                 : List.copyOf(new ArrayList<>(vertices));
     }
 
-    /**
-     * Возвращаем неизменяемое представление.
-     * Устраняет EI_EXPOSE_REP.
-     */
+    /** Возвращаем неизменяемое представление (устраняет EI_EXPOSE_REP). */
     @Override
     public List<Vertex> vertices() {
         return Collections.unmodifiableList(vertices);
@@ -48,6 +44,7 @@ public record PolylineDto(
                 p.description,
                 p.closed,
                 p.vertices,
+                p.style,
                 p.createdAt,
                 p.updatedAt
         );

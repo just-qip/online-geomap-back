@@ -82,5 +82,6 @@ public class PolylineCacheLayer {
         p.vertices = req.vertices().stream()
                 .map(v -> new Vertex(v.x(), v.y(), v.z()))
                 .toList();
+        p.style = req.style();
     }
 }

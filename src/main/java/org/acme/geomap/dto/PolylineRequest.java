@@ -8,6 +8,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
 
+import org.acme.geomap.entity.LineStyle;
 import org.acme.geomap.entity.Vertex;
 
 /**
@@ -24,24 +25,20 @@ public record PolylineRequest(
         Boolean closed,
 
         @NotEmpty
-        List<Vertex> vertices
+        List<Vertex> vertices,
+
+        /** Опциональный стиль. {@code null} — дефолт при рендере. */
+        LineStyle style
 ) {
 
-        /**
-         * Компактный конструктор: делаем защитную копию списка вершин,
-         * чтобы внешний код не мог изменить внутреннее состояние DTO.
-         * Это устраняет предупреждение SpotBugs EI_EXPOSE_REP2.
-         */
+        /** Защитная копия списка вершин (устраняет EI_EXPOSE_REP2). */
         public PolylineRequest {
                 vertices = vertices == null
                         ? List.of()
                         : List.copyOf(new ArrayList<>(vertices));
         }
 
-        /**
-         * Переопределяем геттер, чтобы возвращать неизменяемое представление.
-         * Устраняет EI_EXPOSE_REP.
-         */
+        /** Возвращаем неизменяемое представление (устраняет EI_EXPOSE_REP). */
         @Override
         public List<Vertex> vertices() {
                 return Collections.unmodifiableList(vertices);

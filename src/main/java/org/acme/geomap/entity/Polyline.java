@@ -19,7 +19,7 @@ import org.hibernate.type.SqlTypes;
 /**
  * Линия (полилиния) — последовательность вершин в геодезических координатах.
  *
- * <p>Вершины хранятся в JSONB-колонке ({@code geomap.polyline.vertices}).
+ * <p>Вершины и стиль хранятся в JSONB-колонках.
  */
 @Entity
 @Table(name = "polyline", schema = "geomap")
@@ -38,7 +38,7 @@ public class Polyline extends PanacheEntityBase {
     @Column(length = 2000)
     public String description;
 
-    /** Признак замкнутой линии (последняя вершина соединяется с первой). */
+    /** Признак замкнутой линии. */
     @Column(nullable = false)
     public Boolean closed = false;
 
@@ -49,6 +49,14 @@ public class Polyline extends PanacheEntityBase {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb", nullable = false)
     public List<Vertex> vertices;
+
+    /**
+     * Стиль линии (тип, цвет, толщина). Опционально; если {@code null} —
+     * применяется дефолт при рендере (зелёная сплошная 0.25 мм).
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    public LineStyle style;
 
     /** Момент создания записи. */
     @CreationTimestamp
