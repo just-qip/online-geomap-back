@@ -25,6 +25,9 @@ import io.smallrye.mutiny.Uni;
 @ApplicationScoped
 public class PolylineCacheLayer {
 
+    /** Порог сравнения координат вершин при нормализации. */
+    private static final double EPS = 1e-6;
+
     /** Репозиторий для доступа к таблице {@code geomap.polyline}. */
     @Inject
     PolylineRepository repository;
@@ -79,9 +82,40 @@ public class PolylineCacheLayer {
         p.name = req.name();
         p.description = req.description();
         p.closed = Boolean.TRUE.equals(req.closed());
-        p.vertices = req.vertices().stream()
-                .map(v -> new Vertex(v.x(), v.y(), v.z()))
-                .toList();
+        p.vertices = normalizeVertices(
+                req.vertices().stream()
+                        .map(v -> new Vertex(v.x(), v.y(), v.z()))
+                        .toList(),
+                p.closed
+        );
         p.style = req.style();
+    }
+
+    /**
+     * Для замкнутого контура убирает последнюю вершину, если она
+     * совпадает с первой — иначе в DXF получится вырожденная сторона.
+     * Для открытых линий возвращает список как есть.
+     *
+     * @param vertices список вершин
+     * @param closed   признак замкнутости
+     * @return нормализованный список
+     */
+    private List<Vertex> normalizeVertices(List<Vertex> vertices, boolean closed) {
+        if (!closed || vertices.size() < 2) {
+            return vertices;
+        }
+        Vertex first = vertices.get(0);
+        Vertex last = vertices.get(vertices.size() - 1);
+        if (sameVertex(first, last)) {
+            return vertices.subList(0, vertices.size() - 1);
+        }
+        return vertices;
+    }
+
+    /** Сравнение двух вершин с допуском {@link #EPS}. */
+    private boolean sameVertex(Vertex a, Vertex b) {
+        return Math.abs(a.x() - b.x()) < EPS
+                && Math.abs(a.y() - b.y()) < EPS
+                && Math.abs(a.z() - b.z()) < EPS;
     }
 }
