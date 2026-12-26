@@ -47,6 +47,7 @@ public class PolylineCacheLayer {
 
     /** Создание линии. */
     @CacheInvalidateAll(cacheName = "polylines")
+    @CacheInvalidateAll(cacheName = "overview")
     public Uni<Polyline> create(PolylineRequest req) {
         return Panache.withTransaction(() -> {
             Polyline p = new Polyline();
@@ -67,6 +68,7 @@ public class PolylineCacheLayer {
      * @return созданные сущности (пустой список, если {@code requests} пуст)
      */
     @CacheInvalidateAll(cacheName = "polylines")
+    @CacheInvalidateAll(cacheName = "overview")
     public Uni<List<Polyline>> createBatch(List<PolylineRequest> requests) {
         if (requests == null || requests.isEmpty()) {
             return Uni.createFrom().item(List.of());
@@ -85,6 +87,7 @@ public class PolylineCacheLayer {
 
     /** Обновление линии. */
     @CacheInvalidateAll(cacheName = "polylines")
+    @CacheInvalidateAll(cacheName = "overview")
     @CacheInvalidate(cacheName = "polyline")
     public Uni<Polyline> update(@CacheKey Long id, PolylineRequest req) {
         return Panache.withTransaction(() ->
@@ -96,6 +99,7 @@ public class PolylineCacheLayer {
 
     /** Удаление линии. */
     @CacheInvalidateAll(cacheName = "polylines")
+    @CacheInvalidateAll(cacheName = "overview")
     @CacheInvalidate(cacheName = "polyline")
     public Uni<Void> delete(@CacheKey Long id) {
         return Panache.withTransaction(() ->

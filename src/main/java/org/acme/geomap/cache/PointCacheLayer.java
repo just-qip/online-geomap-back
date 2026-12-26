@@ -48,6 +48,16 @@ public class PointCacheLayer {
                 repository.countByBbox(minX, maxX, minY, maxY));
     }
 
+    /** Количество точек в каждом тайле (для обзора карты). */
+    public Uni<List<Object[]>> tileCounts() {
+        return Panache.withSession(() -> repository.countByTile());
+    }
+
+    /** Общие границы всех точек (для обзора карты). */
+    public Uni<Object[]> bounds() {
+        return Panache.withSession(() -> repository.bounds());
+    }
+
     @CacheResult(cacheName = "point")
     public Uni<Point> get(Long id) {
         return Panache.withSession(() -> repository.findById(id));
@@ -56,6 +66,7 @@ public class PointCacheLayer {
     // ---------- WRITE (withTransaction) ----------
 
     @CacheInvalidateAll(cacheName = "points-tile")
+    @CacheInvalidateAll(cacheName = "overview")
     public Uni<Point> create(PointRequest req) {
         return Panache.withTransaction(() -> {
             Point p = new Point();
@@ -76,6 +87,7 @@ public class PointCacheLayer {
      * @return созданные сущности (пустой список, если {@code requests} пуст)
      */
     @CacheInvalidateAll(cacheName = "points-tile")
+    @CacheInvalidateAll(cacheName = "overview")
     public Uni<List<Point>> createBatch(List<PointRequest> requests) {
         if (requests == null || requests.isEmpty()) {
             return Uni.createFrom().item(List.of());
@@ -93,6 +105,7 @@ public class PointCacheLayer {
     }
 
     @CacheInvalidateAll(cacheName = "points-tile")
+    @CacheInvalidateAll(cacheName = "overview")
     @CacheInvalidate(cacheName = "point")
     public Uni<Point> update(@CacheKey Long id, PointRequest req) {
         return Panache.withTransaction(() ->
@@ -103,6 +116,7 @@ public class PointCacheLayer {
     }
 
     @CacheInvalidateAll(cacheName = "points-tile")
+    @CacheInvalidateAll(cacheName = "overview")
     @CacheInvalidate(cacheName = "point")
     public Uni<Void> delete(@CacheKey Long id) {
         return Panache.withTransaction(() ->

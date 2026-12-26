@@ -1,0 +1,200 @@
+package org.acme.geomap.service;
+
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import org.acme.geomap.cache.PointCacheLayer;
+import org.acme.geomap.cache.PolylineCacheLayer;
+import org.acme.geomap.dto.BoundsDto;
+import org.acme.geomap.dto.OverviewDto;
+import org.acme.geomap.dto.TileDensityDto;
+import org.acme.geomap.entity.Polyline;
+import org.acme.geomap.entity.Vertex;
+
+import io.quarkus.cache.CacheResult;
+import io.smallrye.mutiny.Uni;
+
+/**
+ * Обзорная информация для первой отрисовки карты.
+ *
+ * <p>Вычисляет тайлы с наибольшей плотностью объектов (точки и линии) и
+ * общие границы всех данных, чтобы фронтенд начал отрисовку с самого
+ * плотного тайла и выбрал подходящий масштаб.
+ */
+@ApplicationScoped
+public class OverviewService {
+
+    /** Размер тайла в геодезических единицах (см. миграцию V3). */
+    public static final int TILE_SIZE = 1000;
+
+    /** Лимит топа тайлов по умолчанию. */
+    public static final int DEFAULT_TOP_TILES = 10;
+
+    /** Максимальный лимит топа тайлов. */
+    public static final int MAX_TOP_TILES = 100;
+
+    /** Кэш-слой точек. */
+    @Inject
+    PointCacheLayer pointCache;
+
+    /** Кэш-слой линий. */
+    @Inject
+    PolylineCacheLayer polylineCache;
+
+    /**
+     * Обзорная информация.
+     *
+     * @param limit сколько самых плотных тайлов вернуть; приводится к [{@code 1}, {@link #MAX_TOP_TILES}]
+     * @return DTO обзора
+     */
+    @CacheResult(cacheName = "overview")
+    public Uni<OverviewDto> overview(int limit) {
+        int effectiveLimit = Math.min(Math.max(limit, 1), MAX_TOP_TILES);
+        Uni<List<Object[]>> pointCounts = pointCache.tileCounts();
+        Uni<Object[]> pointBounds = pointCache.bounds();
+        Uni<List<Polyline>> polylines = polylineCache.list();
+
+        return Uni.combine().all().unis(pointCounts, pointBounds, polylines)
+                .asTuple()
+                .map(tuple -> build(
+                        tuple.getItem1(), tuple.getItem2(), tuple.getItem3(), effectiveLimit));
+    }
+
+    private OverviewDto build(List<Object[]> pointCounts,
+                              Object[] pointBounds,
+                              List<Polyline> polylines,
+                              int limit) {
+        Map<TileKey, long[]> density = new HashMap<>();
+
+        long totalPoints = 0;
+        for (Object[] row : pointCounts) {
+            int tileX = ((Number) row[0]).intValue();
+            int tileY = ((Number) row[1]).intValue();
+            long count = ((Number) row[2]).longValue();
+            totalPoints += count;
+            density.computeIfAbsent(new TileKey(tileX, tileY), k -> new long[2])[0] = count;
+        }
+
+        // Границы по линиям считаем в этом же проходе.
+        Double polyMinX = null;
+        Double polyMaxX = null;
+        Double polyMinY = null;
+        Double polyMaxY = null;
+
+        for (Polyline polyline : polylines) {
+            if (polyline.vertices == null || polyline.vertices.isEmpty()) {
+                continue;
+            }
+            double minX = Double.POSITIVE_INFINITY;
+            double maxX = Double.NEGATIVE_INFINITY;
+            double minY = Double.POSITIVE_INFINITY;
+            double maxY = Double.NEGATIVE_INFINITY;
+            for (Vertex v : polyline.vertices) {
+                minX = Math.min(minX, v.x());
+                maxX = Math.max(maxX, v.x());
+                minY = Math.min(minY, v.y());
+                maxY = Math.max(maxY, v.y());
+            }
+            polyMinX = min(polyMinX, minX);
+            polyMaxX = max(polyMaxX, maxX);
+            polyMinY = min(polyMinY, minY);
+            polyMaxY = max(polyMaxY, maxY);
+
+            int tileXMin = tile(minX);
+            int tileXMax = tile(maxX);
+            int tileYMin = tile(minY);
+            int tileYMax = tile(maxY);
+            for (int tx = tileXMin; tx <= tileXMax; tx++) {
+                for (int ty = tileYMin; ty <= tileYMax; ty++) {
+                    density.computeIfAbsent(new TileKey(tx, ty), k -> new long[2])[1]++;
+                }
+            }
+        }
+
+        List<TileDensityDto> topTiles = density.entrySet().stream()
+                .sorted(Comparator
+                        .comparingLong((Map.Entry<TileKey, long[]> e) ->
+                                e.getValue()[0] + e.getValue()[1])
+                        .reversed())
+                .limit(limit)
+                .map(e -> toTileDensity(e.getKey(), e.getValue()))
+                .toList();
+
+        BoundsDto bounds = mergeBounds(
+                pointBounds, polyMinX, polyMinY, polyMaxX, polyMaxY);
+
+        return new OverviewDto(
+                bounds, topTiles, totalPoints, polylines.size(), TILE_SIZE);
+    }
+
+    private TileDensityDto toTileDensity(TileKey key, long[] counts) {
+        long points = counts[0];
+        long polylines = counts[1];
+        return new TileDensityDto(
+                key.x(), key.y(), points, polylines, points + polylines,
+                tileBounds(key.x(), key.y()));
+    }
+
+    private BoundsDto tileBounds(int tileX, int tileY) {
+        double minX = tileX * (double) TILE_SIZE;
+        double minY = tileY * (double) TILE_SIZE;
+        return new BoundsDto(minX, minY, minX + TILE_SIZE, minY + TILE_SIZE);
+    }
+
+    private BoundsDto mergeBounds(Object[] pointBounds,
+                                  Double polyMinX, Double polyMinY,
+                                  Double polyMaxX, Double polyMaxY) {
+        Double minX = null;
+        Double maxX = null;
+        Double minY = null;
+        Double maxY = null;
+        if (pointBounds != null && pointBounds.length == 4 && pointBounds[0] != null) {
+            minX = ((Number) pointBounds[0]).doubleValue();
+            maxX = ((Number) pointBounds[1]).doubleValue();
+            minY = ((Number) pointBounds[2]).doubleValue();
+            maxY = ((Number) pointBounds[3]).doubleValue();
+        }
+        minX = min(minX, polyMinX);
+        maxX = max(maxX, polyMaxX);
+        minY = min(minY, polyMinY);
+        maxY = max(maxY, polyMaxY);
+        if (minX == null) {
+            return null;
+        }
+        return new BoundsDto(minX, minY, maxX, maxY);
+    }
+
+    /** Номер тайла по координате (совпадает с формулой из миграции V3). */
+    private static int tile(double coordinate) {
+        return (int) Math.floor(coordinate / TILE_SIZE);
+    }
+
+    private static Double min(Double a, Double b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return Math.min(a, b);
+    }
+
+    private static Double max(Double a, Double b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return Math.max(a, b);
+    }
+
+    /** Ключ тайла (X, Y). */
+    private record TileKey(int x, int y) {
+    }
+}

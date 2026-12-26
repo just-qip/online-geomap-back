@@ -6,6 +6,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 
 import org.acme.geomap.entity.Point;
 
+import io.quarkus.hibernate.reactive.panache.Panache;
 import io.quarkus.hibernate.reactive.panache.PanacheRepository;
 import io.smallrye.mutiny.Uni;
 
@@ -65,5 +66,30 @@ public class PointRepository implements PanacheRepository<Point> {
         return find("x >= ?1 and x <= ?2 and y >= ?3 and y <= ?4",
                 minX, maxX, minY, maxY)
                 .count();
+    }
+
+    /**
+     * Количество точек в каждом тайле (для обзора карты).
+     *
+     * @return список строк {@code [tileX, tileY, count]}
+     */
+    public Uni<List<Object[]>> countByTile() {
+        return Panache.getSession().chain(session -> session
+                .<Object[]>createNativeQuery(
+                        "select tile_x, tile_y, count(*) from geomap.point "
+                                + "group by tile_x, tile_y")
+                .getResultList());
+    }
+
+    /**
+     * Общие границы (bbox) всех точек.
+     *
+     * @return строка {@code [minX, maxX, minY, maxY]}; элементы {@code null}, если точек нет
+     */
+    public Uni<Object[]> bounds() {
+        return Panache.getSession().chain(session -> session
+                .<Object[]>createNativeQuery(
+                        "select min(x), max(x), min(y), max(y) from geomap.point")
+                .getSingleResultOrNull());
     }
 }
