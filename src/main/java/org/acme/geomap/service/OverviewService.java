@@ -8,12 +8,15 @@ import java.util.Map;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import org.acme.geomap.cache.AnnotationCacheLayer;
 import org.acme.geomap.cache.PointCacheLayer;
 import org.acme.geomap.cache.PolylineCacheLayer;
+import org.acme.geomap.cache.RasterImageCacheLayer;
 import org.acme.geomap.dto.BoundsDto;
 import org.acme.geomap.dto.OverviewDto;
 import org.acme.geomap.dto.TileDensityDto;
 import org.acme.geomap.entity.Polyline;
+import org.acme.geomap.entity.RasterImage;
 import org.acme.geomap.entity.Vertex;
 
 import io.quarkus.cache.CacheResult;
@@ -46,6 +49,14 @@ public class OverviewService {
     @Inject
     PolylineCacheLayer polylineCache;
 
+    /** Кэш-слой текстовых надписей. */
+    @Inject
+    AnnotationCacheLayer annotationCache;
+
+    /** Кэш-слой растровых подложек. */
+    @Inject
+    RasterImageCacheLayer rasterCache;
+
     /**
      * Обзорная информация.
      *
@@ -58,16 +69,22 @@ public class OverviewService {
         Uni<List<Object[]>> tileStats = pointCache.tileStats();
         Uni<Object[]> pointBounds = pointCache.bounds();
         Uni<List<Polyline>> polylines = polylineCache.list();
+        Uni<Object[]> annotationBounds = annotationCache.bounds();
+        Uni<List<RasterImage>> rasters = rasterCache.list();
 
-        return Uni.combine().all().unis(tileStats, pointBounds, polylines)
+        return Uni.combine().all().unis(tileStats, pointBounds, polylines,
+                        annotationBounds, rasters)
                 .asTuple()
                 .map(tuple -> build(
-                        tuple.getItem1(), tuple.getItem2(), tuple.getItem3(), effectiveLimit));
+                        tuple.getItem1(), tuple.getItem2(), tuple.getItem3(),
+                        tuple.getItem4(), tuple.getItem5(), effectiveLimit));
     }
 
     private OverviewDto build(List<Object[]> tileStats,
                               Object[] pointBounds,
                               List<Polyline> polylines,
+                              Object[] annotationBounds,
+                              List<RasterImage> rasters,
                               int limit) {
         Map<TileKey, long[]> density = new HashMap<>();
         Map<TileKey, double[]> tileDataBounds = new HashMap<>();
@@ -144,6 +161,37 @@ public class OverviewService {
             }
         }
 
+        // Границы по растровым подложкам (их немного — считаем в этом же проходе).
+        Double rasterMinX = null;
+        Double rasterMaxX = null;
+        Double rasterMinY = null;
+        Double rasterMaxY = null;
+        for (RasterImage raster : rasters) {
+            if (raster.vertices == null || raster.vertices.isEmpty()) {
+                continue;
+            }
+            double minX = Double.POSITIVE_INFINITY;
+            double maxX = Double.NEGATIVE_INFINITY;
+            double minY = Double.POSITIVE_INFINITY;
+            double maxY = Double.NEGATIVE_INFINITY;
+            for (Vertex v : raster.vertices) {
+                if (!Double.isFinite(v.x()) || !Double.isFinite(v.y())) {
+                    continue;
+                }
+                minX = Math.min(minX, v.x());
+                maxX = Math.max(maxX, v.x());
+                minY = Math.min(minY, v.y());
+                maxY = Math.max(maxY, v.y());
+            }
+            if (minX == Double.POSITIVE_INFINITY) {
+                continue;
+            }
+            rasterMinX = min(rasterMinX, minX);
+            rasterMaxX = max(rasterMaxX, maxX);
+            rasterMinY = min(rasterMinY, minY);
+            rasterMaxY = max(rasterMaxY, maxY);
+        }
+
         List<TileDensityDto> topTiles = density.entrySet().stream()
                 .sorted(Comparator
                         .comparingLong((Map.Entry<TileKey, long[]> e) ->
@@ -154,7 +202,8 @@ public class OverviewService {
                 .toList();
 
         BoundsDto bounds = mergeBounds(
-                pointBounds, polyMinX, polyMinY, polyMaxX, polyMaxY);
+                pointBounds, polyMinX, polyMinY, polyMaxX, polyMaxY,
+                annotationBounds, rasterMinX, rasterMinY, rasterMaxX, rasterMaxY);
 
         return new OverviewDto(
                 bounds, topTiles, totalPoints, polylines.size(), TILE_SIZE);
@@ -178,7 +227,10 @@ public class OverviewService {
 
     private BoundsDto mergeBounds(Object[] pointBounds,
                                   Double polyMinX, Double polyMinY,
-                                  Double polyMaxX, Double polyMaxY) {
+                                  Double polyMaxX, Double polyMaxY,
+                                  Object[] annotationBounds,
+                                  Double rasterMinX, Double rasterMinY,
+                                  Double rasterMaxX, Double rasterMaxY) {
         Double minX = null;
         Double maxX = null;
         Double minY = null;
@@ -189,10 +241,20 @@ public class OverviewService {
             minY = ((Number) pointBounds[2]).doubleValue();
             maxY = ((Number) pointBounds[3]).doubleValue();
         }
+        if (annotationBounds != null && annotationBounds.length == 4 && annotationBounds[0] != null) {
+            minX = min(minX, ((Number) annotationBounds[0]).doubleValue());
+            maxX = max(maxX, ((Number) annotationBounds[1]).doubleValue());
+            minY = min(minY, ((Number) annotationBounds[2]).doubleValue());
+            maxY = max(maxY, ((Number) annotationBounds[3]).doubleValue());
+        }
         minX = min(minX, polyMinX);
         maxX = max(maxX, polyMaxX);
         minY = min(minY, polyMinY);
         maxY = max(maxY, polyMaxY);
+        minX = min(minX, rasterMinX);
+        maxX = max(maxX, rasterMaxX);
+        minY = min(minY, rasterMinY);
+        maxY = max(maxY, rasterMaxY);
         if (minX == null) {
             return null;
         }

@@ -3,7 +3,9 @@ package org.acme.geomap.service;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -11,14 +13,20 @@ import java.util.concurrent.Callable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import org.acme.geomap.cache.AnnotationCacheLayer;
 import org.acme.geomap.cache.PointCacheLayer;
 import org.acme.geomap.cache.PolylineCacheLayer;
+import org.acme.geomap.cache.RasterImageCacheLayer;
+import org.acme.geomap.dto.AnnotationRequest;
 import org.acme.geomap.dto.DxfImportResultDto;
 import org.acme.geomap.dto.PointRequest;
 import org.acme.geomap.dto.PolylineRequest;
+import org.acme.geomap.dto.RasterImageRequest;
+import org.acme.geomap.entity.Annotation;
 import org.acme.geomap.entity.LineStyle;
 import org.acme.geomap.entity.Point;
 import org.acme.geomap.entity.Polyline;
+import org.acme.geomap.entity.RasterImage;
 import org.acme.geomap.entity.Vertex;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
@@ -33,6 +41,7 @@ import com.nanodxf.CADParser;
 import com.nanodxf.ParseConfig;
 import com.nanodxf.ParseResult;
 import com.nanodxf.entity.CADEntity;
+import com.nanodxf.xdata.XDataEntry;
 
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.Vertx;
@@ -52,11 +61,19 @@ public class DxfImportService {
 
     /**
      * Типы сущностей-аннотаций, которые не являются геометрией карты
-     * (текст, размеры, выноски и т.п.) и потому пропускаются при импорте.
+     * (размеры, выноски и т.п.) и потому пропускаются при импорте.
+     * Текст (TEXT/MTEXT) и растровая подложка (IMAGE) импортируются отдельно.
      */
     private static final Set<String> NON_GEOMETRY_TYPES = Set.of(
-            "TEXT", "MTEXT", "ATTDEF", "ATTRIB", "DIMENSION", "LEADER",
-            "MULTILEADER", "TOLERANCE", "VIEWPORT", "IMAGE");
+            "ATTDEF", "ATTRIB", "DIMENSION", "LEADER",
+            "MULTILEADER", "TOLERANCE", "VIEWPORT");
+
+    /** XDATA-приложение, в котором OSM2CDR хранит атрибутику объектов карты. */
+    private static final String OSM_APP = "OSM2CDR";
+
+    /** Ключи XDATA OSM2CDR, которые переносятся в атрибуты импортируемого объекта. */
+    private static final Set<String> OSM_KEYS =
+            Set.of("NAME", "TYPE", "HOUSE", "STREET", "OSMID");
 
     /** Кэш-слой точек. */
     @Inject
@@ -65,6 +82,14 @@ public class DxfImportService {
     /** Кэш-слой линий. */
     @Inject
     PolylineCacheLayer polylineCache;
+
+    /** Кэш-слой текстовых надписей. */
+    @Inject
+    AnnotationCacheLayer annotationCache;
+
+    /** Кэш-слой растровых подложек. */
+    @Inject
+    RasterImageCacheLayer rasterCache;
 
     /** Vert.x — для выполнения блокирующего парсинга на worker-пуле. */
     @Inject
@@ -106,9 +131,10 @@ public class DxfImportService {
     }
 
     private Uni<DxfImportResultDto> save(ParseOutcome outcome) {
-        if (outcome.points().isEmpty() && outcome.polylines().isEmpty()) {
+        if (outcome.points().isEmpty() && outcome.polylines().isEmpty()
+                && outcome.annotations().isEmpty() && outcome.rasters().isEmpty()) {
             return Uni.createFrom().item(new DxfImportResultDto(
-                    0, 0, outcome.warnings()));
+                    0, 0, 0, 0, outcome.warnings()));
         }
 
         Uni<List<Point>> pointsUni = outcome.points().isEmpty()
@@ -119,11 +145,22 @@ public class DxfImportService {
                 ? Uni.createFrom().item(List.of())
                 : polylineCache.createBatch(outcome.polylines());
 
-        return pointsUni.flatMap(points -> polylinesUni
-                .map(polylines -> new DxfImportResultDto(
-                        points.size(),
-                        polylines.size(),
-                        outcome.warnings())));
+        Uni<List<Annotation>> annotationsUni = outcome.annotations().isEmpty()
+                ? Uni.createFrom().item(List.of())
+                : annotationCache.createBatch(outcome.annotations());
+
+        Uni<List<RasterImage>> rastersUni = outcome.rasters().isEmpty()
+                ? Uni.createFrom().item(List.of())
+                : rasterCache.createBatch(outcome.rasters());
+
+        return Uni.combine().all().unis(pointsUni, polylinesUni, annotationsUni, rastersUni)
+                .asTuple()
+                .map(tuple -> new DxfImportResultDto(
+                        tuple.getItem1().size(),
+                        tuple.getItem2().size(),
+                        tuple.getItem3().size(),
+                        tuple.getItem4().size(),
+                        outcome.warnings()));
     }
 
     private ParseOutcome parse(Path path, boolean invertY, boolean applyUnitConversion,
@@ -135,6 +172,8 @@ public class DxfImportService {
 
         List<PointRequest> pointRequests = new ArrayList<>();
         List<PolylineRequest> polylineRequests = new ArrayList<>();
+        List<AnnotationRequest> annotationRequests = new ArrayList<>();
+        List<RasterImageRequest> rasterRequests = new ArrayList<>();
 
         try {
             byte[] bytes = Files.readAllBytes(path);
@@ -160,7 +199,8 @@ public class DxfImportService {
                             + (applyUnitConversion ? "включена" : "выключена") + ")");
                 }
                 for (CADEntity entity : result.getEntities()) {
-                    convertEntity(entity, pointRequests, polylineRequests, warnings,
+                    convertEntity(entity, pointRequests, polylineRequests,
+                            annotationRequests, rasterRequests, warnings,
                             invertY, coordOrder);
                 }
             } finally {
@@ -173,7 +213,8 @@ public class DxfImportService {
             warnings.add("Ошибка парсинга DXF: " + e.getMessage());
         }
 
-        return new ParseOutcome(pointRequests, polylineRequests, warnings);
+        return new ParseOutcome(pointRequests, polylineRequests, annotationRequests,
+                rasterRequests, warnings);
     }
 
     // ---------- Сущности ----------
@@ -189,12 +230,22 @@ public class DxfImportService {
     private void convertEntity(CADEntity entity,
                                List<PointRequest> points,
                                List<PolylineRequest> polylines,
+                               List<AnnotationRequest> annotations,
+                               List<RasterImageRequest> rasters,
                                List<String> warnings,
                                boolean invertY,
                                String coordOrder) {
         String type = entity.getType();
         if ("POINT".equals(type)) {
             convertPoint(entity, points, warnings, invertY, coordOrder);
+            return;
+        }
+        if ("TEXT".equals(type) || "MTEXT".equals(type)) {
+            convertAnnotation(entity, annotations, warnings, invertY, coordOrder);
+            return;
+        }
+        if ("IMAGE".equals(type)) {
+            convertRasterImage(entity, rasters, warnings, invertY, coordOrder);
             return;
         }
         if (NON_GEOMETRY_TYPES.contains(type)) {
@@ -264,9 +315,10 @@ public class DxfImportService {
                     + " с менее чем 2 допустимыми вершинами (NaN/Infinity), пропущена");
             return;
         }
+        OsmAttributes osm = osmAttributes(entity);
         polylines.add(new PolylineRequest(
-                entity.getType() + "-" + safeName(entity),
-                layer(entity),
+                polylineName(osm, entity),
+                buildDescription(osm, entity),
                 closed,
                 vertices,
                 buildStyle(entity)));
@@ -276,11 +328,108 @@ public class DxfImportService {
         String number = entity.getHandle() != null
                 ? entity.getHandle()
                 : UUID.randomUUID().toString();
-        return new PointRequest(number, layer(entity), "", x, y, z);
+        OsmAttributes osm = osmAttributes(entity);
+        String name = osm.name != null && !osm.name.isBlank()
+                ? truncate(osm.name, 255)
+                : layer(entity);
+        return new PointRequest(number, name, buildDescription(osm, entity), x, y, z);
     }
 
     private String layer(CADEntity entity) {
         return entity.getLayer() != null ? entity.getLayer() : "";
+    }
+
+    // ---------- XDATA (OSM2CDR) ----------
+
+    /**
+     * Извлекает атрибутику объекта из XDATA приложения {@code OSM2CDR}.
+     *
+     * <p>В файлах OSM2CDR каждый объект несёт расширенные данные вида
+     * {@code 1001 OSM2CDR 1000 TYPE 1000 landuse 1000 NAME 1000 ...}.
+     * nano-dxf складывает их в {@code properties["xdata"]} как карту
+     * «имя приложения → список {@link XDataEntry}». Строковые пары
+     * «ключ / значение» идут подряд, поэтому читаем их по два.
+     *
+     * @return атрибуты OSM (поля {@code null}, если XDATA нет)
+     */
+    private OsmAttributes osmAttributes(CADEntity entity) {
+        Object raw = entity.getProperties().get("xdata");
+        if (!(raw instanceof Map<?, ?> xdata)) {
+            return OsmAttributes.EMPTY;
+        }
+        Object osm = xdata.get(OSM_APP);
+        if (!(osm instanceof List<?> entries)) {
+            return OsmAttributes.EMPTY;
+        }
+
+        Map<String, String> attrs = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < entries.size(); i += 2) {
+            Object keyObj = entries.get(i);
+            Object valueObj = entries.get(i + 1);
+            if (keyObj instanceof XDataEntry key && valueObj instanceof XDataEntry value
+                    && key.code() == 1000 && OSM_KEYS.contains(key.value())) {
+                attrs.put(key.value(), value.value());
+            }
+        }
+        if (attrs.isEmpty()) {
+            return OsmAttributes.EMPTY;
+        }
+        return new OsmAttributes(
+                attrs.get("NAME"),
+                attrs.get("TYPE"),
+                attrs.get("HOUSE"),
+                attrs.get("STREET"),
+                attrs.get("OSMID"));
+    }
+
+    /** Человекочитаемое имя: NAME из XDATA, иначе слой, иначе «тип-handle». */
+    private String polylineName(OsmAttributes osm, CADEntity entity) {
+        if (osm.name != null && !osm.name.isBlank()) {
+            return truncate(osm.name, 255);
+        }
+        String layer = layer(entity);
+        if (!layer.isBlank()) {
+            return truncate(layer, 255);
+        }
+        return entity.getType() + "-" + safeName(entity);
+    }
+
+    /** Собирает читаемое описание из типа, слоя, адреса и OSM-id. */
+    private String buildDescription(OsmAttributes osm, CADEntity entity) {
+        List<String> parts = new ArrayList<>();
+        if (osm.type != null && !osm.type.isBlank()) {
+            parts.add("Тип: " + osm.type);
+        }
+        String layer = layer(entity);
+        if (!layer.isBlank()) {
+            parts.add("Слой: " + layer);
+        }
+        if (osm.house != null && !osm.house.isBlank()) {
+            parts.add("Дом: " + osm.house);
+        }
+        if (osm.street != null && !osm.street.isBlank()) {
+            parts.add("Улица: " + osm.street);
+        }
+        if (osm.osmid != null && !osm.osmid.isBlank()) {
+            parts.add("OSM: " + osm.osmid);
+        }
+        return truncate(String.join(" · ", parts), 2000);
+    }
+
+    /** Обрезает строку до {@code max} символов (ограничения колонок БД). */
+    private String truncate(String value, int max) {
+        return value != null && value.length() > max ? value.substring(0, max) : value;
+    }
+
+    /** Атрибутика объекта, извлечённая из XDATA приложения OSM2CDR. */
+    private record OsmAttributes(
+            String name,
+            String type,
+            String house,
+            String street,
+            String osmid
+    ) {
+        static final OsmAttributes EMPTY = new OsmAttributes(null, null, null, null, null);
     }
 
     /** Читаемое название единиц $INSUNITS для предупреждений. */
@@ -321,6 +470,76 @@ public class DxfImportService {
             return;
         }
         out.add(buildPoint(entity, xyz[0], applyY(xyz[1], invertY), xyz[2]));
+    }
+
+    // ---------- Аннотации (TEXT / MTEXT) ----------
+
+    /**
+     * Преобразует текстовую надпись (TEXT/MTEXT) в сущность-аннотацию.
+     *
+     * <p>Точка вставки берётся из геометрии (JTS {@code Point}), текст, высота
+     * и угол — из свойств {@code text}, {@code height}, {@code rotation}.
+     */
+    private void convertAnnotation(CADEntity entity,
+                                   List<AnnotationRequest> out,
+                                   List<String> warnings,
+                                   boolean invertY,
+                                   String coordOrder) {
+        String text = stringProperty(entity, "text");
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        Geometry geom = entity.geometry();
+        if (!(geom instanceof org.locationtech.jts.geom.Point jtsPoint)) {
+            warnings.add(entity.getType() + " без точки вставки, пропущен");
+            return;
+        }
+        Coordinate c = jtsPoint.getCoordinate();
+        double[] xyz = ordered(c.x, c.y, c.z, coordOrder);
+        if (!isFinite(xyz)) {
+            warnings.add(entity.getType() + " с недопустимыми координатами, пропущен");
+            return;
+        }
+        out.add(new AnnotationRequest(
+                text,
+                xyz[0],
+                applyY(xyz[1], invertY),
+                xyz[2],
+                numberProperty(entity, "height", 2.5),
+                numberProperty(entity, "rotation", 0.0),
+                layer(entity),
+                colorHex(entity)));
+    }
+
+    // ---------- Растровая подложка (IMAGE) ----------
+
+    /**
+     * Преобразует растровую подложку (IMAGE) в сущность с геопривязкой.
+     *
+     * <p>Из геометрии (рамка {@code Polygon}) берутся углы подложки, из свойства
+     * {@code imagePath} — путь к файлу изображения. Сами пиксели в DXF не встроены.
+     */
+    private void convertRasterImage(CADEntity entity,
+                                    List<RasterImageRequest> out,
+                                    List<String> warnings,
+                                    boolean invertY,
+                                    String coordOrder) {
+        Geometry geom = entity.geometry();
+        if (!(geom instanceof Polygon polygon)) {
+            warnings.add("IMAGE без геометрии (рамки), пропущен");
+            return;
+        }
+        List<Vertex> vertices = toVertices(
+                polygon.getExteriorRing().getCoordinates(), invertY, coordOrder);
+        if (vertices.size() < 3) {
+            warnings.add("IMAGE с менее чем 3 допустимыми вершинами, пропущен");
+            return;
+        }
+        out.add(new RasterImageRequest(
+                "IMAGE-" + safeName(entity),
+                stringProperty(entity, "imagePath"),
+                layer(entity),
+                vertices));
     }
 
     // ---------- Стиль ----------
@@ -416,15 +635,40 @@ public class DxfImportService {
         return UUID.randomUUID().toString();
     }
 
+    /** Читает строковое свойство сущности; {@code null}, если его нет. */
+    private String stringProperty(CADEntity entity, String key) {
+        Object value = entity.getProperties().get(key);
+        return value instanceof String s ? s : null;
+    }
+
+    /** Читает числовое свойство сущности; {@code fallback}, если его нет. */
+    private double numberProperty(CADEntity entity, String key, double fallback) {
+        Object value = entity.getProperties().get(key);
+        return value instanceof Number n ? n.doubleValue() : fallback;
+    }
+
+    /** Цвет надписи в формате #RRGGBB (из trueColor/BYLAYER), иначе {@code null}. */
+    private String colorHex(CADEntity entity) {
+        Object rgb = entity.getProperties().get("colorRgb");
+        if (rgb instanceof int[] arr && arr.length >= 3) {
+            return String.format("#%02X%02X%02X", arr[0], arr[1], arr[2]);
+        }
+        return null;
+    }
+
     /** Результат парсинга до сохранения в БД. */
     private record ParseOutcome(
             List<PointRequest> points,
             List<PolylineRequest> polylines,
+            List<AnnotationRequest> annotations,
+            List<RasterImageRequest> rasters,
             List<String> warnings
     ) {
         ParseOutcome {
             points = List.copyOf(points);
             polylines = List.copyOf(polylines);
+            annotations = List.copyOf(annotations);
+            rasters = List.copyOf(rasters);
             warnings = List.copyOf(warnings);
         }
     }

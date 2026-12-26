@@ -9,11 +9,15 @@ import java.util.List;
  *
  * @param points    сколько точек создано
  * @param polylines сколько линий создано
+ * @param texts     сколько текстовых надписей создано
+ * @param rasters   сколько растровых подложек создано
  * @param warnings  предупреждения парсера (пустой список — всё ок)
  */
 public record DxfImportResultDto(
         int points,
         int polylines,
+        int texts,
+        int rasters,
         List<String> warnings
 ) {
 
