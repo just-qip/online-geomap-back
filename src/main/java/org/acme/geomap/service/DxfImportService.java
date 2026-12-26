@@ -1,5 +1,6 @@
 package org.acme.geomap.service;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -117,17 +118,34 @@ public class DxfImportService {
         List<PolylineRequest> polylineRequests = new ArrayList<>();
 
         try {
-            ParseResult result = new CADParser().parse(path);
-            for (CADEntity entity : result.getEntities()) {
-                String type = entity.getType();
-                if ("POINT".equals(type)) {
-                    convertPoint(entity, pointRequests, warnings, invertY);
-                } else if ("LINE".equals(type)) {
-                    convertLine(entity, polylineRequests, warnings, invertY);
-                } else if ("LWPOLYLINE".equals(type)) {
-                    convertLwPolyline(entity, polylineRequests, warnings, invertY);
+            byte[] bytes = Files.readAllBytes(path);
+            Path parsePath = path;
+            Path tempAscii = null;
+
+            if (BinaryDxfConverter.isBinaryDxf(bytes)) {
+                tempAscii = Files.createTempFile("dxf-ascii-", ".dxf");
+                Files.write(tempAscii, BinaryDxfConverter.toAscii(bytes));
+                parsePath = tempAscii;
+                warnings.add("Бинарный DXF преобразован в текстовый для импорта");
+            }
+
+            try {
+                ParseResult result = new CADParser().parse(parsePath);
+                for (CADEntity entity : result.getEntities()) {
+                    String type = entity.getType();
+                    if ("POINT".equals(type)) {
+                        convertPoint(entity, pointRequests, warnings, invertY);
+                    } else if ("LINE".equals(type)) {
+                        convertLine(entity, polylineRequests, warnings, invertY);
+                    } else if ("LWPOLYLINE".equals(type)) {
+                        convertLwPolyline(entity, polylineRequests, warnings, invertY);
+                    }
+                    // Остальные типы (ARC, CIRCLE, TEXT и т.д.) пока игнорируем.
                 }
-                // Остальные типы (ARC, CIRCLE, TEXT и т.д.) пока игнорируем.
+            } finally {
+                if (tempAscii != null) {
+                    Files.deleteIfExists(tempAscii);
+                }
             }
         } catch (Exception e) {
             LOG.error("Ошибка парсинга DXF", e);
