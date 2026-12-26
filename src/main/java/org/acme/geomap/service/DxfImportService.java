@@ -4,6 +4,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 
@@ -23,6 +24,8 @@ import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.GeometryCollection;
+import org.locationtech.jts.geom.LineString;
 import org.locationtech.jts.geom.LinearRing;
 import org.locationtech.jts.geom.Polygon;
 
@@ -45,6 +48,14 @@ import io.vertx.core.Vertx;
 public class DxfImportService {
 
     private static final Logger LOG = Logger.getLogger(DxfImportService.class);
+
+    /**
+     * Типы сущностей-аннотаций, которые не являются геометрией карты
+     * (текст, размеры, выноски и т.п.) и потому пропускаются при импорте.
+     */
+    private static final Set<String> NON_GEOMETRY_TYPES = Set.of(
+            "TEXT", "MTEXT", "ATTDEF", "ATTRIB", "DIMENSION", "LEADER",
+            "MULTILEADER", "TOLERANCE", "VIEWPORT", "IMAGE");
 
     /** Кэш-слой точек. */
     @Inject
@@ -132,15 +143,7 @@ public class DxfImportService {
             try {
                 ParseResult result = new CADParser().parse(parsePath);
                 for (CADEntity entity : result.getEntities()) {
-                    String type = entity.getType();
-                    if ("POINT".equals(type)) {
-                        convertPoint(entity, pointRequests, warnings, invertY);
-                    } else if ("LINE".equals(type)) {
-                        convertLine(entity, polylineRequests, warnings, invertY);
-                    } else if ("LWPOLYLINE".equals(type)) {
-                        convertLwPolyline(entity, polylineRequests, warnings, invertY);
-                    }
-                    // Остальные типы (ARC, CIRCLE, TEXT и т.д.) пока игнорируем.
+                    convertEntity(entity, pointRequests, polylineRequests, warnings, invertY);
                 }
             } finally {
                 if (tempAscii != null) {
@@ -155,6 +158,96 @@ public class DxfImportService {
         return new ParseOutcome(pointRequests, polylineRequests, warnings);
     }
 
+    // ---------- Сущности ----------
+
+    /**
+     * Преобразует одну сущность DXF в точку/полилинии карты.
+     *
+     * <p>{@code POINT} импортируется как точка; текстовые/размерные аннотации
+     * пропускаются; все остальные типы (LINE, LWPOLYLINE, POLYLINE, CIRCLE,
+     * ARC, ELLIPSE, SPLINE, SOLID, 3DFACE, HATCH, MLINE, INSERT и т.д.)
+     * преобразуются через их JTS-геометрию.
+     */
+    private void convertEntity(CADEntity entity,
+                               List<PointRequest> points,
+                               List<PolylineRequest> polylines,
+                               List<String> warnings,
+                               boolean invertY) {
+        String type = entity.getType();
+        if ("POINT".equals(type)) {
+            convertPoint(entity, points, warnings, invertY);
+            return;
+        }
+        if (NON_GEOMETRY_TYPES.contains(type)) {
+            return;
+        }
+        convertGeometry(entity, entity.geometry(), points, polylines, warnings, invertY);
+    }
+
+    /** Преобразует JTS-геометрию сущности в точки и/или полилинии. */
+    private void convertGeometry(CADEntity entity,
+                                 Geometry geom,
+                                 List<PointRequest> points,
+                                 List<PolylineRequest> polylines,
+                                 List<String> warnings,
+                                 boolean invertY) {
+        if (geom == null || geom.isEmpty()) {
+            return;
+        }
+        if (geom instanceof GeometryCollection collection) {
+            for (int i = 0; i < collection.getNumGeometries(); i++) {
+                convertGeometry(entity, collection.getGeometryN(i),
+                        points, polylines, warnings, invertY);
+            }
+            return;
+        }
+        if (geom instanceof org.locationtech.jts.geom.Point jtsPoint) {
+            Coordinate c = jtsPoint.getCoordinate();
+            points.add(buildPoint(entity, c.x, applyY(c.y, invertY), c.z));
+            return;
+        }
+        if (geom instanceof Polygon polygon) {
+            if (polygon.getNumInteriorRing() > 0) {
+                warnings.add(entity.getType()
+                        + " с отверстиями: импортируется только внешний контур");
+            }
+            addPolyline(entity, polygon.getExteriorRing().getCoordinates(),
+                    true, polylines, warnings, invertY);
+            return;
+        }
+        if (geom instanceof LineString line) {
+            boolean closed = line instanceof LinearRing || line.isClosed();
+            addPolyline(entity, line.getCoordinates(), closed, polylines, warnings, invertY);
+        }
+    }
+
+    private void addPolyline(CADEntity entity, Coordinate[] coords, boolean closed,
+                             List<PolylineRequest> polylines,
+                             List<String> warnings,
+                             boolean invertY) {
+        if (coords == null || coords.length < 2) {
+            warnings.add(entity.getType() + " с менее чем 2 вершинами, пропущена");
+            return;
+        }
+        polylines.add(new PolylineRequest(
+                entity.getType() + "-" + safeName(entity),
+                layer(entity),
+                closed,
+                toVertices(coords, invertY),
+                buildStyle(entity)));
+    }
+
+    private PointRequest buildPoint(CADEntity entity, double x, double y, double z) {
+        String number = entity.getHandle() != null
+                ? entity.getHandle()
+                : UUID.randomUUID().toString();
+        return new PointRequest(number, layer(entity), "", x, y, z);
+    }
+
+    private String layer(CADEntity entity) {
+        return entity.getLayer() != null ? entity.getLayer() : "";
+    }
+
     // ---------- POINT ----------
 
     private void convertPoint(CADEntity entity,
@@ -167,98 +260,12 @@ public class DxfImportService {
             return;
         }
         Coordinate coord = geom.getCoordinate();
-        double x = coord.x;
-        double y = applyY(coord.y, invertY);
         double z = coord.z;
-
         Object elevation = entity.getProperties().get("elevation");
         if (elevation instanceof Number n) {
             z = n.doubleValue();
         }
-
-        String number = entity.getHandle() != null
-                ? entity.getHandle()
-                : UUID.randomUUID().toString();
-
-        out.add(new PointRequest(
-                number,
-                entity.getLayer() != null ? entity.getLayer() : "",
-                "",
-                x,
-                y,
-                z
-        ));
-    }
-
-    // ---------- LINE ----------
-
-    private void convertLine(CADEntity entity,
-                             List<PolylineRequest> out,
-                             List<String> warnings,
-                             boolean invertY) {
-        Geometry geom = entity.geometry();
-        if (geom == null || geom.getNumPoints() < 2) {
-            warnings.add("LINE с менее чем 2 вершинами, пропущена");
-            return;
-        }
-        List<Vertex> vertices = toVertices(geom.getCoordinates(), invertY);
-        LineStyle style = buildStyle(entity);
-        out.add(new PolylineRequest(
-                "LINE-" + safeName(entity),
-                entity.getLayer() != null ? entity.getLayer() : "",
-                false,
-                vertices,
-                style
-        ));
-    }
-
-    // ---------- LWPOLYLINE ----------
-
-    private void convertLwPolyline(CADEntity entity,
-                                   List<PolylineRequest> out,
-                                   List<String> warnings,
-                                   boolean invertY) {
-        Geometry geom = entity.geometry();
-        if (geom == null || geom.isEmpty()) {
-            warnings.add("LWPOLYLINE без геометрии, пропущена");
-            return;
-        }
-
-        if (geom instanceof Polygon polygon) {
-            if (polygon.getNumInteriorRing() > 0) {
-                warnings.add("LWPOLYLINE с отверстиями: импортируется только внешний контур");
-            }
-            List<Vertex> vertices = toVertices(
-                    polygon.getExteriorRing().getCoordinates(), invertY);
-            LineStyle style = buildStyle(entity);
-            out.add(new PolylineRequest(
-                    "LWPOLYLINE-" + safeName(entity),
-                    entity.getLayer() != null ? entity.getLayer() : "",
-                    true,
-                    vertices,
-                    style
-            ));
-        } else if (geom instanceof LinearRing ring) {
-            List<Vertex> vertices = toVertices(ring.getCoordinates(), invertY);
-            LineStyle style = buildStyle(entity);
-            out.add(new PolylineRequest(
-                    "LWPOLYLINE-" + safeName(entity),
-                    entity.getLayer() != null ? entity.getLayer() : "",
-                    true,
-                    vertices,
-                    style
-            ));
-        } else {
-            List<Vertex> vertices = toVertices(geom.getCoordinates(), invertY);
-            LineStyle style = buildStyle(entity);
-            out.add(new PolylineRequest(
-                    "LWPOLYLINE-" + safeName(entity),
-                    entity.getLayer() != null ? entity.getLayer() : "",
-                    false,
-                    vertices,
-                    style
-            ));
-        }
+        out.add(buildPoint(entity, coord.x, applyY(coord.y, invertY), z));
     }
 
     // ---------- Стиль ----------
