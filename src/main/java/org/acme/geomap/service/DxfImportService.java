@@ -76,13 +76,17 @@ public class DxfImportService {
      * @param file                загруженный файл
      * @param invertY             инвертировать ли ось Y (y → -y)
      * @param applyUnitConversion переводить ли координаты из единиц $INSUNITS в метры
+     * @param coordOrder          порядок осей в DXF (XYZ по умолчанию; ZXY — если первой
+     *                            в файле идёт высота)
      * @return результат импорта (количество точек/линий и предупреждения)
      */
     public Uni<DxfImportResultDto> importDxf(FileUpload file, boolean invertY,
-                                             boolean applyUnitConversion) {
+                                             boolean applyUnitConversion,
+                                             String coordOrder) {
         // Парсим на worker-пуле Vert.x; результат приходит обратно на EventLoop,
         // откуда уже безопасно вызывать Hibernate Reactive (save).
-        return executeBlocking(() -> parse(file.filePath(), invertY, applyUnitConversion))
+        return executeBlocking(
+                () -> parse(file.filePath(), invertY, applyUnitConversion, coordOrder))
                 .flatMap(this::save);
     }
 
@@ -122,7 +126,8 @@ public class DxfImportService {
                         outcome.warnings())));
     }
 
-    private ParseOutcome parse(Path path, boolean invertY, boolean applyUnitConversion) {
+    private ParseOutcome parse(Path path, boolean invertY, boolean applyUnitConversion,
+                               String coordOrder) {
         List<String> warnings = new ArrayList<>();
         if (invertY) {
             warnings.add("Применена инверсия оси Y (y → -y)");
@@ -155,7 +160,8 @@ public class DxfImportService {
                             + (applyUnitConversion ? "включена" : "выключена") + ")");
                 }
                 for (CADEntity entity : result.getEntities()) {
-                    convertEntity(entity, pointRequests, polylineRequests, warnings, invertY);
+                    convertEntity(entity, pointRequests, polylineRequests, warnings,
+                            invertY, coordOrder);
                 }
             } finally {
                 if (tempAscii != null) {
@@ -184,16 +190,18 @@ public class DxfImportService {
                                List<PointRequest> points,
                                List<PolylineRequest> polylines,
                                List<String> warnings,
-                               boolean invertY) {
+                               boolean invertY,
+                               String coordOrder) {
         String type = entity.getType();
         if ("POINT".equals(type)) {
-            convertPoint(entity, points, warnings, invertY);
+            convertPoint(entity, points, warnings, invertY, coordOrder);
             return;
         }
         if (NON_GEOMETRY_TYPES.contains(type)) {
             return;
         }
-        convertGeometry(entity, entity.geometry(), points, polylines, warnings, invertY);
+        convertGeometry(entity, entity.geometry(), points, polylines, warnings,
+                invertY, coordOrder);
     }
 
     /** Преобразует JTS-геометрию сущности в точки и/или полилинии. */
@@ -202,20 +210,22 @@ public class DxfImportService {
                                  List<PointRequest> points,
                                  List<PolylineRequest> polylines,
                                  List<String> warnings,
-                                 boolean invertY) {
+                                 boolean invertY,
+                                 String coordOrder) {
         if (geom == null || geom.isEmpty()) {
             return;
         }
         if (geom instanceof GeometryCollection collection) {
             for (int i = 0; i < collection.getNumGeometries(); i++) {
                 convertGeometry(entity, collection.getGeometryN(i),
-                        points, polylines, warnings, invertY);
+                        points, polylines, warnings, invertY, coordOrder);
             }
             return;
         }
         if (geom instanceof org.locationtech.jts.geom.Point jtsPoint) {
             Coordinate c = jtsPoint.getCoordinate();
-            points.add(buildPoint(entity, c.x, applyY(c.y, invertY), c.z));
+            double[] xyz = ordered(c.x, c.y, c.z, coordOrder);
+            points.add(buildPoint(entity, xyz[0], applyY(xyz[1], invertY), xyz[2]));
             return;
         }
         if (geom instanceof Polygon polygon) {
@@ -224,19 +234,21 @@ public class DxfImportService {
                         + " с отверстиями: импортируется только внешний контур");
             }
             addPolyline(entity, polygon.getExteriorRing().getCoordinates(),
-                    true, polylines, warnings, invertY);
+                    true, polylines, warnings, invertY, coordOrder);
             return;
         }
         if (geom instanceof LineString line) {
             boolean closed = line instanceof LinearRing || line.isClosed();
-            addPolyline(entity, line.getCoordinates(), closed, polylines, warnings, invertY);
+            addPolyline(entity, line.getCoordinates(), closed, polylines, warnings,
+                    invertY, coordOrder);
         }
     }
 
     private void addPolyline(CADEntity entity, Coordinate[] coords, boolean closed,
                              List<PolylineRequest> polylines,
                              List<String> warnings,
-                             boolean invertY) {
+                             boolean invertY,
+                             String coordOrder) {
         if (coords == null || coords.length < 2) {
             warnings.add(entity.getType() + " с менее чем 2 вершинами, пропущена");
             return;
@@ -245,7 +257,7 @@ public class DxfImportService {
                 entity.getType() + "-" + safeName(entity),
                 layer(entity),
                 closed,
-                toVertices(coords, invertY),
+                toVertices(coords, invertY, coordOrder),
                 buildStyle(entity)));
     }
 
@@ -279,7 +291,8 @@ public class DxfImportService {
     private void convertPoint(CADEntity entity,
                               List<PointRequest> out,
                               List<String> warnings,
-                              boolean invertY) {
+                              boolean invertY,
+                              String coordOrder) {
         Geometry geom = entity.geometry();
         if (geom == null || geom.isEmpty()) {
             warnings.add("POINT без геометрии, пропущен");
@@ -291,7 +304,8 @@ public class DxfImportService {
         if (elevation instanceof Number n) {
             z = n.doubleValue();
         }
-        out.add(buildPoint(entity, coord.x, applyY(coord.y, invertY), z));
+        double[] xyz = ordered(coord.x, coord.y, z, coordOrder);
+        out.add(buildPoint(entity, xyz[0], applyY(xyz[1], invertY), xyz[2]));
     }
 
     // ---------- Стиль ----------
@@ -339,12 +353,32 @@ public class DxfImportService {
         return invertY ? -y : y;
     }
 
-    private List<Vertex> toVertices(Coordinate[] coords, boolean invertY) {
+    private List<Vertex> toVertices(Coordinate[] coords, boolean invertY, String coordOrder) {
         List<Vertex> vertices = new ArrayList<>(coords.length);
         for (Coordinate c : coords) {
-            vertices.add(new Vertex(c.x, applyY(c.y, invertY), c.z));
+            double[] xyz = ordered(c.x, c.y, c.z, coordOrder);
+            vertices.add(new Vertex(xyz[0], applyY(xyz[1], invertY), xyz[2]));
         }
         return vertices;
+    }
+
+    /**
+     * Переставляет оси координат согласно порядку в DXF-файле.
+     *
+     * <p>nano-dxf всегда читает group code 10 как x, 20 как y, 30 как z.
+     * Некоторые геодезические САПР пишут координаты в ином порядке, например
+     * {@code ZXY} (первой идёт высота). Параметр {@code order} описывает,
+     * чему соответствуют group code 10/20/30; результат — фактические (X, Y, Z).
+     */
+    private double[] ordered(double x, double y, double z, String order) {
+        return switch (order == null ? "XYZ" : order.toUpperCase()) {
+            case "ZXY" -> new double[]{y, z, x};
+            case "YXZ" -> new double[]{y, x, z};
+            case "XZY" -> new double[]{x, z, y};
+            case "YZX" -> new double[]{z, x, y};
+            case "ZYX" -> new double[]{z, y, x};
+            default -> new double[]{x, y, z};
+        };
     }
 
     private String safeName(CADEntity entity) {

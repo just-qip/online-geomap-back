@@ -37,6 +37,10 @@ public class CadResource {
      * @param applyUnitConversion если {@code true} — переводить координаты из единиц $INSUNITS
      *                            в метры (nano-dxf). По умолчанию {@code false}: координаты
      *                            сохраняются как в файле, чтобы не терять масштаб чертежа.
+     * @param coordOrder          порядок осей в DXF: как group code 10/20/30 соотносятся с
+     *                            X/Y/Z. {@code XYZ} — стандарт AutoCAD. {@code ZXY} — если
+     *                            первой в файле идёт высота (частая особенность геодезических
+     *                            САПР). По умолчанию {@code XYZ}.
      * @return результат импорта
      */
     @POST
@@ -46,7 +50,8 @@ public class CadResource {
     public Uni<DxfImportResultDto> importDxf(
             @RestForm FileUpload file,
             @RestForm @DefaultValue("false") boolean invertY,
-            @RestForm @DefaultValue("false") boolean applyUnitConversion) {
-        return importService.importDxf(file, invertY, applyUnitConversion);
+            @RestForm @DefaultValue("false") boolean applyUnitConversion,
+            @RestForm @DefaultValue("XYZ") String coordOrder) {
+        return importService.importDxf(file, invertY, applyUnitConversion, coordOrder);
     }
 }
