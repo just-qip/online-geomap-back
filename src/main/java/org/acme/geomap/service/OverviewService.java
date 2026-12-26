@@ -95,10 +95,16 @@ public class OverviewService {
             double minY = Double.POSITIVE_INFINITY;
             double maxY = Double.NEGATIVE_INFINITY;
             for (Vertex v : polyline.vertices) {
+                if (!Double.isFinite(v.x()) || !Double.isFinite(v.y())) {
+                    continue; // пропускаем недопустимые вершины (NaN/Infinity)
+                }
                 minX = Math.min(minX, v.x());
                 maxX = Math.max(maxX, v.x());
                 minY = Math.min(minY, v.y());
                 maxY = Math.max(maxY, v.y());
+            }
+            if (minX == Double.POSITIVE_INFINITY) {
+                continue; // все вершины недопустимы
             }
             polyMinX = min(polyMinX, minX);
             polyMaxX = max(polyMaxX, maxX);

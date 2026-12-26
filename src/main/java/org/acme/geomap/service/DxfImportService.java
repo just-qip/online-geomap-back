@@ -225,6 +225,11 @@ public class DxfImportService {
         if (geom instanceof org.locationtech.jts.geom.Point jtsPoint) {
             Coordinate c = jtsPoint.getCoordinate();
             double[] xyz = ordered(c.x, c.y, c.z, coordOrder);
+            if (!isFinite(xyz)) {
+                warnings.add(entity.getType()
+                        + " с недопустимыми координатами (NaN/Infinity), пропущена");
+                return;
+            }
             points.add(buildPoint(entity, xyz[0], applyY(xyz[1], invertY), xyz[2]));
             return;
         }
@@ -253,11 +258,17 @@ public class DxfImportService {
             warnings.add(entity.getType() + " с менее чем 2 вершинами, пропущена");
             return;
         }
+        List<Vertex> vertices = toVertices(coords, invertY, coordOrder);
+        if (vertices.size() < 2) {
+            warnings.add(entity.getType()
+                    + " с менее чем 2 допустимыми вершинами (NaN/Infinity), пропущена");
+            return;
+        }
         polylines.add(new PolylineRequest(
                 entity.getType() + "-" + safeName(entity),
                 layer(entity),
                 closed,
-                toVertices(coords, invertY, coordOrder),
+                vertices,
                 buildStyle(entity)));
     }
 
@@ -305,6 +316,10 @@ public class DxfImportService {
             z = n.doubleValue();
         }
         double[] xyz = ordered(coord.x, coord.y, z, coordOrder);
+        if (!isFinite(xyz)) {
+            warnings.add("POINT с недопустимыми координатами (NaN/Infinity), пропущен");
+            return;
+        }
         out.add(buildPoint(entity, xyz[0], applyY(xyz[1], invertY), xyz[2]));
     }
 
@@ -357,9 +372,22 @@ public class DxfImportService {
         List<Vertex> vertices = new ArrayList<>(coords.length);
         for (Coordinate c : coords) {
             double[] xyz = ordered(c.x, c.y, c.z, coordOrder);
+            if (!isFinite(xyz)) {
+                continue;
+            }
             vertices.add(new Vertex(xyz[0], applyY(xyz[1], invertY), xyz[2]));
         }
         return vertices;
+    }
+
+    /** Все ли значения конечны (не NaN и не ±Infinity). */
+    private boolean isFinite(double[] values) {
+        for (double v : values) {
+            if (!Double.isFinite(v)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
