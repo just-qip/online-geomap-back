@@ -30,6 +30,7 @@ import org.locationtech.jts.geom.LinearRing;
 import org.locationtech.jts.geom.Polygon;
 
 import com.nanodxf.CADParser;
+import com.nanodxf.ParseConfig;
 import com.nanodxf.ParseResult;
 import com.nanodxf.entity.CADEntity;
 
@@ -72,14 +73,16 @@ public class DxfImportService {
     /**
      * Импортирует DXF-файл.
      *
-     * @param file    загруженный файл
-     * @param invertY инвертировать ли ось Y (y → -y)
+     * @param file                загруженный файл
+     * @param invertY             инвертировать ли ось Y (y → -y)
+     * @param applyUnitConversion переводить ли координаты из единиц $INSUNITS в метры
      * @return результат импорта (количество точек/линий и предупреждения)
      */
-    public Uni<DxfImportResultDto> importDxf(FileUpload file, boolean invertY) {
+    public Uni<DxfImportResultDto> importDxf(FileUpload file, boolean invertY,
+                                             boolean applyUnitConversion) {
         // Парсим на worker-пуле Vert.x; результат приходит обратно на EventLoop,
         // откуда уже безопасно вызывать Hibernate Reactive (save).
-        return executeBlocking(() -> parse(file.filePath(), invertY))
+        return executeBlocking(() -> parse(file.filePath(), invertY, applyUnitConversion))
                 .flatMap(this::save);
     }
 
@@ -119,7 +122,7 @@ public class DxfImportService {
                         outcome.warnings())));
     }
 
-    private ParseOutcome parse(Path path, boolean invertY) {
+    private ParseOutcome parse(Path path, boolean invertY, boolean applyUnitConversion) {
         List<String> warnings = new ArrayList<>();
         if (invertY) {
             warnings.add("Применена инверсия оси Y (y → -y)");
@@ -141,7 +144,16 @@ public class DxfImportService {
             }
 
             try {
-                ParseResult result = new CADParser().parse(parsePath);
+                ParseConfig config = ParseConfig.builder()
+                        .applyUnitConversion(applyUnitConversion)
+                        .build();
+                ParseResult result = new CADParser(config).parse(parsePath);
+                if (result.getMetadata() != null) {
+                    int insUnits = result.getMetadata().getInsunits();
+                    warnings.add("Единицы чертежа: " + unitName(insUnits)
+                            + " (INSUNITS=" + insUnits + ", конвертация в метры "
+                            + (applyUnitConversion ? "включена" : "выключена") + ")");
+                }
                 for (CADEntity entity : result.getEntities()) {
                     convertEntity(entity, pointRequests, polylineRequests, warnings, invertY);
                 }
@@ -246,6 +258,20 @@ public class DxfImportService {
 
     private String layer(CADEntity entity) {
         return entity.getLayer() != null ? entity.getLayer() : "";
+    }
+
+    /** Читаемое название единиц $INSUNITS для предупреждений. */
+    private String unitName(int insUnits) {
+        return switch (insUnits) {
+            case 0 -> "без единиц (unitless)";
+            case 1 -> "дюймы";
+            case 2 -> "футы";
+            case 4 -> "миллиметры";
+            case 5 -> "сантиметры";
+            case 6 -> "метры";
+            case 7 -> "километры";
+            default -> "код " + insUnits;
+        };
     }
 
     // ---------- POINT ----------

@@ -29,11 +29,14 @@ public class CadResource {
     /**
      * Принять DXF-файл и импортировать точки/линии.
      *
-     * @param file    загруженный файл
-     * @param invertY если {@code true} — инвертировать ось Y (y → -y) при импорте.
-     *                Нужно, когда файл в математической/экранной системе координат
-     *                (Y растёт вниз), а база хранит геодезические координаты
-     *                (Y растёт вверх). По умолчанию {@code false}.
+     * @param file                загруженный файл
+     * @param invertY             если {@code true} — инвертировать ось Y (y → -y) при импорте.
+     *                            Нужно, когда файл в математической/экранной системе координат
+     *                            (Y растёт вниз), а база хранит геодезические координаты
+     *                            (Y растёт вверх). По умолчанию {@code false}.
+     * @param applyUnitConversion если {@code true} — переводить координаты из единиц $INSUNITS
+     *                            в метры (nano-dxf). По умолчанию {@code false}: координаты
+     *                            сохраняются как в файле, чтобы не терять масштаб чертежа.
      * @return результат импорта
      */
     @POST
@@ -42,7 +45,8 @@ public class CadResource {
     @Produces(MediaType.APPLICATION_JSON)
     public Uni<DxfImportResultDto> importDxf(
             @RestForm FileUpload file,
-            @RestForm @DefaultValue("false") boolean invertY) {
-        return importService.importDxf(file, invertY);
+            @RestForm @DefaultValue("false") boolean invertY,
+            @RestForm @DefaultValue("false") boolean applyUnitConversion) {
+        return importService.importDxf(file, invertY, applyUnitConversion);
     }
 }
