@@ -69,15 +69,16 @@ public class PointRepository implements PanacheRepository<Point> {
     }
 
     /**
-     * Количество точек в каждом тайле (для обзора карты).
+     * Статистика по тайлам: границы и количество точек в каждом тайле
+     * (для обзора карты).
      *
-     * @return список строк {@code [tileX, tileY, count]}
+     * @return список строк {@code [tileX, tileY, minX, maxX, minY, maxY, count]}
      */
-    public Uni<List<Object[]>> countByTile() {
+    public Uni<List<Object[]>> tileStats() {
         return Panache.getSession().chain(session -> session
                 .<Object[]>createNativeQuery(
-                        "select tile_x, tile_y, count(*) from geomap.point "
-                                + "group by tile_x, tile_y")
+                        "select tile_x, tile_y, min(x), max(x), min(y), max(y), count(*) "
+                                + "from geomap.point group by tile_x, tile_y")
                 .getResultList());
     }
 

@@ -55,29 +55,36 @@ public class OverviewService {
     @CacheResult(cacheName = "overview")
     public Uni<OverviewDto> overview(int limit) {
         int effectiveLimit = Math.min(Math.max(limit, 1), MAX_TOP_TILES);
-        Uni<List<Object[]>> pointCounts = pointCache.tileCounts();
+        Uni<List<Object[]>> tileStats = pointCache.tileStats();
         Uni<Object[]> pointBounds = pointCache.bounds();
         Uni<List<Polyline>> polylines = polylineCache.list();
 
-        return Uni.combine().all().unis(pointCounts, pointBounds, polylines)
+        return Uni.combine().all().unis(tileStats, pointBounds, polylines)
                 .asTuple()
                 .map(tuple -> build(
                         tuple.getItem1(), tuple.getItem2(), tuple.getItem3(), effectiveLimit));
     }
 
-    private OverviewDto build(List<Object[]> pointCounts,
+    private OverviewDto build(List<Object[]> tileStats,
                               Object[] pointBounds,
                               List<Polyline> polylines,
                               int limit) {
         Map<TileKey, long[]> density = new HashMap<>();
+        Map<TileKey, double[]> tileDataBounds = new HashMap<>();
 
         long totalPoints = 0;
-        for (Object[] row : pointCounts) {
+        for (Object[] row : tileStats) {
             int tileX = ((Number) row[0]).intValue();
             int tileY = ((Number) row[1]).intValue();
-            long count = ((Number) row[2]).longValue();
+            double minX = ((Number) row[2]).doubleValue();
+            double maxX = ((Number) row[3]).doubleValue();
+            double minY = ((Number) row[4]).doubleValue();
+            double maxY = ((Number) row[5]).doubleValue();
+            long count = ((Number) row[6]).longValue();
             totalPoints += count;
-            density.computeIfAbsent(new TileKey(tileX, tileY), k -> new long[2])[0] = count;
+            TileKey key = new TileKey(tileX, tileY);
+            density.computeIfAbsent(key, k -> new long[2])[0] = count;
+            tileDataBounds.put(key, new double[]{minX, maxX, minY, maxY});
         }
 
         // Границы по линиям считаем в этом же проходе.
@@ -117,7 +124,22 @@ public class OverviewService {
             int tileYMax = tile(maxY);
             for (int tx = tileXMin; tx <= tileXMax; tx++) {
                 for (int ty = tileYMin; ty <= tileYMax; ty++) {
-                    density.computeIfAbsent(new TileKey(tx, ty), k -> new long[2])[1]++;
+                    TileKey key = new TileKey(tx, ty);
+                    density.computeIfAbsent(key, k -> new long[2])[1]++;
+
+                    // Границы данных внутри тайла — пересечение с полилинией,
+                    // обрезанное по границам тайла.
+                    double tileMinX = tx * (double) TILE_SIZE;
+                    double tileMaxX = (tx + 1) * (double) TILE_SIZE;
+                    double tileMinY = ty * (double) TILE_SIZE;
+                    double tileMaxY = (ty + 1) * (double) TILE_SIZE;
+                    double[] b = tileDataBounds.computeIfAbsent(key, k -> new double[]{
+                            Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY,
+                            Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY});
+                    b[0] = Math.min(b[0], Math.max(minX, tileMinX));
+                    b[1] = Math.max(b[1], Math.min(maxX, tileMaxX));
+                    b[2] = Math.min(b[2], Math.max(minY, tileMinY));
+                    b[3] = Math.max(b[3], Math.min(maxY, tileMaxY));
                 }
             }
         }
@@ -128,7 +150,7 @@ public class OverviewService {
                                 e.getValue()[0] + e.getValue()[1])
                         .reversed())
                 .limit(limit)
-                .map(e -> toTileDensity(e.getKey(), e.getValue()))
+                .map(e -> toTileDensity(e.getKey(), e.getValue(), tileDataBounds.get(e.getKey())))
                 .toList();
 
         BoundsDto bounds = mergeBounds(
@@ -138,12 +160,14 @@ public class OverviewService {
                 bounds, topTiles, totalPoints, polylines.size(), TILE_SIZE);
     }
 
-    private TileDensityDto toTileDensity(TileKey key, long[] counts) {
+    private TileDensityDto toTileDensity(TileKey key, long[] counts, double[] dataBounds) {
         long points = counts[0];
         long polylines = counts[1];
+        BoundsDto bounds = dataBounds != null
+                ? new BoundsDto(dataBounds[0], dataBounds[2], dataBounds[1], dataBounds[3])
+                : tileBounds(key.x(), key.y());
         return new TileDensityDto(
-                key.x(), key.y(), points, polylines, points + polylines,
-                tileBounds(key.x(), key.y()));
+                key.x(), key.y(), points, polylines, points + polylines, bounds);
     }
 
     private BoundsDto tileBounds(int tileX, int tileY) {

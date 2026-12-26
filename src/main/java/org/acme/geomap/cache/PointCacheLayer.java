@@ -48,9 +48,9 @@ public class PointCacheLayer {
                 repository.countByBbox(minX, maxX, minY, maxY));
     }
 
-    /** Количество точек в каждом тайле (для обзора карты). */
-    public Uni<List<Object[]>> tileCounts() {
-        return Panache.withSession(() -> repository.countByTile());
+    /** Статистика по тайлам: границы и количество точек (для обзора карты). */
+    public Uni<List<Object[]>> tileStats() {
+        return Panache.withSession(() -> repository.tileStats());
     }
 
     /** Общие границы всех точек (для обзора карты). */
