@@ -22,11 +22,7 @@ import org.acme.geomap.dto.DxfImportResultDto;
 import org.acme.geomap.dto.PointRequest;
 import org.acme.geomap.dto.PolylineRequest;
 import org.acme.geomap.dto.RasterImageRequest;
-import org.acme.geomap.entity.Annotation;
 import org.acme.geomap.entity.LineStyle;
-import org.acme.geomap.entity.Point;
-import org.acme.geomap.entity.Polyline;
-import org.acme.geomap.entity.RasterImage;
 import org.acme.geomap.entity.Vertex;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
@@ -137,30 +133,23 @@ public class DxfImportService {
                     0, 0, 0, 0, outcome.warnings()));
         }
 
-        Uni<List<Point>> pointsUni = outcome.points().isEmpty()
-                ? Uni.createFrom().item(List.of())
-                : pointCache.createBatch(outcome.points());
-
-        Uni<List<Polyline>> polylinesUni = outcome.polylines().isEmpty()
-                ? Uni.createFrom().item(List.of())
-                : polylineCache.createBatch(outcome.polylines());
-
-        Uni<List<Annotation>> annotationsUni = outcome.annotations().isEmpty()
-                ? Uni.createFrom().item(List.of())
-                : annotationCache.createBatch(outcome.annotations());
-
-        Uni<List<RasterImage>> rastersUni = outcome.rasters().isEmpty()
-                ? Uni.createFrom().item(List.of())
-                : rasterCache.createBatch(outcome.rasters());
-
-        return Uni.combine().all().unis(pointsUni, polylinesUni, annotationsUni, rastersUni)
-                .asTuple()
-                .map(tuple -> new DxfImportResultDto(
-                        tuple.getItem1().size(),
-                        tuple.getItem2().size(),
-                        tuple.getItem3().size(),
-                        tuple.getItem4().size(),
-                        outcome.warnings()));
+        // Баг-фикс: нельзя объединять несколько Panache.withTransaction через
+        // Uni.combine().all() — Mutiny подписывается на все Uni конкурентно на одном
+        // event-loop, а Hibernate Reactive хранит «текущую» сессию в контекст-локали
+        // (VertxLocal). В результате транзакции перетирают чужую сессию, и при
+        // commit-flush возникает AssertionFailure «null identifier». Поэтому
+        // сохраняем сущности строго последовательно (chain): каждая следующая
+        // транзакция открывается только после коммита предыдущей.
+        return pointCache.createBatch(outcome.points())
+                .chain(points -> polylineCache.createBatch(outcome.polylines())
+                        .chain(polylines -> annotationCache.createBatch(outcome.annotations())
+                                .chain(annotations -> rasterCache.createBatch(outcome.rasters())
+                                        .map(rasters -> new DxfImportResultDto(
+                                                points.size(),
+                                                polylines.size(),
+                                                annotations.size(),
+                                                rasters.size(),
+                                                outcome.warnings())))));
     }
 
     private ParseOutcome parse(Path path, boolean invertY, boolean applyUnitConversion,
