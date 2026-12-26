@@ -21,6 +21,7 @@ import org.acme.geomap.entity.Vertex;
 
 import io.quarkus.cache.CacheResult;
 import io.smallrye.mutiny.Uni;
+import io.smallrye.mutiny.infrastructure.Infrastructure;
 
 /**
  * Обзорная информация для первой отрисовки карты.
@@ -75,6 +76,7 @@ public class OverviewService {
         return Uni.combine().all().unis(tileStats, pointBounds, polylines,
                         annotationBounds, rasters)
                 .asTuple()
+                .emitOn(Infrastructure.getDefaultWorkerPool())
                 .map(tuple -> build(
                         tuple.getItem1(), tuple.getItem2(), tuple.getItem3(),
                         tuple.getItem4(), tuple.getItem5(), effectiveLimit));
