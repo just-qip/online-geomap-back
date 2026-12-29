@@ -40,12 +40,12 @@ public class PointRepository implements PanacheRepository<Point> {
      * @param minY  минимальная геодезическая Y (север)
      * @param maxY  максимальная геодезическая Y
      * @param limit максимальное число возвращаемых точек (защита от перегрузки)
-     * @return список точек в bbox, отсортированный по номеру
+     * @return список точек в bbox (порядок не гарантируется)
      */
     public Uni<List<Point>> findByBbox(double minX, double maxX,
                                        double minY, double maxY,
                                        int limit) {
-        return find("x >= ?1 and x <= ?2 and y >= ?3 and y <= ?4 order by number",
+        return find("x >= ?1 and x <= ?2 and y >= ?3 and y <= ?4",
                 minX, maxX, minY, maxY)
                 .range(0, limit)
                 .list();
